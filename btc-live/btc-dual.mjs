@@ -1,0 +1,53 @@
+import { RemoteGate } from "./gate-remote.mjs";
+
+export const symbol = "BTC/USDT:USDT";
+export const orderContracts = 5;
+const contract = "BTC_USDT";
+
+export function positionFromLegs(rows) {
+  if (!Array.isArray(rows) || rows.length !== 2) throw Error("Expected both BTC position legs");
+  const legs = new Map();
+  for (const row of rows) {
+    const size = Number(row.size);
+    if (row.contract !== contract || !["dual_long", "dual_short"].includes(row.mode) ||
+        legs.has(row.mode) || row.size == null || String(row.size).trim() === "" ||
+        (!Number.isSafeInteger(size) || Math.abs(size) > orderContracts) || (row.mode === "dual_long" ? size < 0 : size > 0))
+      throw Error("Unexpected BTC dual position or size");
+    legs.set(row.mode, size);
+  }
+  if (legs.get("dual_long") && legs.get("dual_short")) throw Error("Both BTC legs are open");
+  const qty = legs.get("dual_long") + legs.get("dual_short");
+  return { symbol, contracts: Math.abs(qty), side: qty < 0 ? "short" : "long" };
+}
+
+export class BtcDualGate extends RemoteGate {
+  async accountId() {
+    const a = await this.privateFuturesGetSettleAccounts({settle:"usdt"});
+    if (a.currency !== "USDT" || !a.in_dual_mode || a.position_mode !== "dual" ||
+        !/^[1-9]\d*$/.test(String(a.user))) throw Error("Expected a USDT dual-mode account");
+    return String(a.user);
+  }
+  async fetchPosition(s) {
+    if (s !== symbol) throw Error("Unexpected contract");
+    return positionFromLegs(await this.privateFuturesGetSettleDualCompPositionsContract({settle:"usdt",contract}));
+  }
+  verifyOrderSize(s, amount) {
+    const m = this.market(s);
+    if (s !== symbol || amount !== orderContracts || m.contractSize !== 0.0001 ||
+        m.limits.amount.min !== 1 || m.info.in_delisting !== false)
+      throw Error("BTC contract must be active with a minimum of one 0.0001 BTC contract");
+    super.verifyOrderSize(s,amount);
+    this.checkFresh?.();
+  }
+  async createOrder(s,type,side,amount,price,params) {
+    this.verifyOrderSize(s,amount);
+    if (type !== "market" || price !== undefined || !["buy","sell"].includes(side) ||
+        typeof params.reduceOnly !== "boolean" || !/^t-[0-9a-f]{24}$/.test(params.clientOrderId))
+      throw Error("Invalid BTC execution leg");
+    const row = await this.privateFuturesPostSettleOrders({
+      settle:"usdt",contract,size:side === "buy" ? amount : -amount,price:"0",tif:"ioc",
+      reduce_only:params.reduceOnly,text:params.clientOrderId,
+    });
+    return this.parseOrder(row,this.market(s));
+  }
+}

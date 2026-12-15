@@ -1,0 +1,1904 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TickWire v0.8.0 · Gate.io 永续合约 Top 5 双向策略寻优控制台</title>
+  <style>
+    :root {
+      --bg-light: #f6f8fa;
+      --surface-light: #ffffff;
+      --surface-alt-light: #eef2f6;
+      --border-light: #d0d7de;
+      --text-light: #1f2328;
+      --muted-light: #59636e;
+      --accent-light: #0969da;
+      --accent-fg-light: #ffffff;
+      --up-light: #1a7f37;
+      --down-light: #cf222e;
+      --warn-light: #9a6700;
+      --scroll-track-light: #eaeef2;
+      --scroll-thumb-light: #6e7781;
+
+      --bg-dark: #0d1117;
+      --surface-dark: #161b22;
+      --surface-alt-dark: #21262d;
+      --border-dark: #30363d;
+      --text-dark: #e6edf3;
+      --muted-dark: #8b949e;
+      --accent-dark: #58a6ff;
+      --accent-fg-dark: #0d1117;
+      --up-dark: #3fb950;
+      --down-dark: #f85149;
+      --warn-dark: #d29922;
+      --scroll-track-dark: #161b22;
+      --scroll-thumb-dark: #6e7681;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-fg: var(--accent-fg-light);
+      --up: var(--up-light);
+      --down: var(--down-light);
+      --warn: var(--warn-light);
+      --scroll-track: var(--scroll-track-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+
+      color-scheme: light dark;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --accent-fg: var(--accent-fg-dark);
+        --up: var(--up-dark);
+        --down: var(--down-dark);
+        --warn: var(--warn-dark);
+        --scroll-track: var(--scroll-track-dark);
+        --scroll-thumb: var(--scroll-thumb-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
+        --up: light-dark(var(--up-light), var(--up-dark));
+        --down: light-dark(var(--down-light), var(--down-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
+        --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
+      }
+    }
+
+    :root {
+      scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .table-wrapper,
+      .tablist {
+        scrollbar-width: auto;
+      }
+      ::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--scroll-thumb);
+      }
+      ::-webkit-scrollbar-track {
+        background: var(--scroll-track);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .shell {
+      max-inline-size: 1360px;
+      margin-inline: auto;
+      padding: 1rem 1.25rem 2.5rem;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      margin-block-end: 1rem;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.14rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--accent);
+    }
+    .note-line {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    /* Tabs */
+    .tablist {
+      display: flex;
+      overflow-x: auto;
+      border-block-end: 1px solid var(--border);
+      margin-block-end: 1rem;
+      scroll-snap-type: inline proximity;
+    }
+    [role="tab"] {
+      flex: none;
+      position: relative;
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-weight: 600;
+      padding: 0.7rem 1rem;
+      cursor: pointer;
+      scroll-snap-align: start;
+      white-space: nowrap;
+    }
+    [role="tab"]:hover { color: var(--text); }
+    [role="tab"][aria-selected="true"] { color: var(--accent); }
+    [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    .panels-stack {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+    [role="tabpanel"] {
+      grid-area: 1 / 1;
+    }
+    [role="tabpanel"][hidden] {
+      pointer-events: none;
+      z-index: 0;
+    }
+    [role="tabpanel"]:not([hidden]) {
+      position: relative;
+      z-index: 2;
+    }
+    .panel-surface {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 0.75rem;
+      margin-block-end: 1rem;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .check-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.86rem;
+      padding-block: 0.42rem;
+      cursor: pointer;
+    }
+    select, input:not([type="checkbox"]), button.btn {
+      font: inherit;
+      font-size: 0.88rem;
+      padding: 0.42rem 0.68rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    button.btn { cursor: pointer; font-weight: 600; }
+    button.btn-sm { padding: 0.22rem 0.5rem; font-size: 0.78rem; }
+    button.btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    button.btn-danger {
+      background: var(--down);
+      color: #fff;
+      border-color: var(--down);
+    }
+    button.btn-ok {
+      background: var(--up);
+      color: #fff;
+      border-color: var(--up);
+    }
+    button.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .top5-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.75rem;
+      margin-block-end: 1rem;
+    }
+    .contract-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+    }
+    .contract-card .head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-block-end: 0.25rem;
+    }
+    .contract-card .sym { font-weight: 700; font-size: 0.96rem; }
+    .contract-card .vol { font-size: 0.75rem; color: var(--muted); }
+    .contract-card .row-line {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      font-variant-numeric: tabular-nums;
+      margin-block-start: 0.15rem;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 0.75rem;
+      margin-block-end: 1rem;
+    }
+    .metric-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 0.8rem;
+    }
+    .metric-card .label { font-size: 0.78rem; color: var(--muted); }
+    .metric-card .val { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .warn { color: var(--warn); }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 1rem;
+      margin-block-end: 1rem;
+    }
+
+    .chart-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-alt);
+      padding: 0.75rem;
+      margin-block-end: 1rem;
+    }
+    .chart-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin-block-end: 0.45rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    svg.chart-svg { display: block; width: 100%; height: auto; }
+
+    .status-banner {
+      padding: 0.55rem 0.8rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      margin-block-end: 0.9rem;
+      font-size: 0.86rem;
+    }
+
+    .section-gap { margin-block-start: 1.25rem; }
+
+    .side-pill {
+      display: inline-block;
+      padding: 0.1rem 0.45rem;
+      border-radius: 4px;
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+    .side-long { background: color-mix(in srgb, var(--up) 18%, transparent); color: var(--up); }
+    .side-short { background: color-mix(in srgb, var(--down) 18%, transparent); color: var(--down); }
+
+    .perm-list { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-block-start: 0.55rem; }
+    .perm-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .perm-ok { color: var(--up); border-color: color-mix(in srgb, var(--up) 45%, var(--border)); }
+    .perm-no { color: var(--muted); opacity: 0.8; }
+
+    /* Responsive Table */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(460px, 68vh);
+      container-type: inline-size;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.83rem;
+      font-variant-numeric: tabular-nums;
+    }
+    caption {
+      text-align: start;
+      font-weight: 700;
+      font-size: 0.92rem;
+      padding: 0.55rem 0.75rem;
+      background: var(--surface);
+      border-block-end: 1px solid var(--border);
+    }
+    th, td {
+      padding: 0.45rem 0.68rem;
+      text-align: start;
+      border-block-end: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--surface-alt);
+    }
+    tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--surface);
+      font-weight: 600;
+    }
+    tr.row-selected th,
+    tr.row-selected td {
+      background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    }
+
+    @container (width < 600px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tr {
+        margin-block-end: 0.85rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+      tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--surface-alt);
+        border-block-end: 1px solid var(--border);
+      }
+      td::before { font-weight: 600; color: var(--muted); }
+
+      table.builtin-tbl {
+        --label-2: "周期/样本";
+        --label-3: "默认参数收益";
+        --label-4: "最优参数";
+        --label-5: "最优双向收益";
+        --label-6: "做多盈亏";
+        --label-7: "做空盈亏";
+        --label-8: "最大回撤";
+        --label-9: "夏普";
+        --label-10: "胜率/笔数";
+        --label-11: "操作";
+      }
+      table.builtin-tbl td:nth-child(2)::before { content: var(--label-2) ": "; }
+      table.builtin-tbl td:nth-child(3)::before { content: var(--label-3) ": "; }
+      table.builtin-tbl td:nth-child(4)::before { content: var(--label-4) ": "; }
+      table.builtin-tbl td:nth-child(5)::before { content: var(--label-5) ": "; }
+      table.builtin-tbl td:nth-child(6)::before { content: var(--label-6) ": "; }
+      table.builtin-tbl td:nth-child(7)::before { content: var(--label-7) ": "; }
+      table.builtin-tbl td:nth-child(8)::before { content: var(--label-8) ": "; }
+      table.builtin-tbl td:nth-child(9)::before { content: var(--label-9) ": "; }
+      table.builtin-tbl td:nth-child(10)::before { content: var(--label-10) ": "; }
+      table.builtin-tbl td:nth-child(11)::before { content: var(--label-11) ": "; }
+
+      table.custom-tbl {
+        --label-2: "周期/样本";
+        --label-3: "原始SMA20/60";
+        --label-4: "纯双均线最优";
+        --label-5: "纯双均线收益";
+        --label-6: "综合最优参数";
+        --label-7: "综合最优收益";
+        --label-8: "做多/做空盈亏";
+        --label-9: "最大回撤";
+        --label-10: "夏普";
+        --label-11: "操作";
+      }
+      table.custom-tbl td:nth-child(2)::before { content: var(--label-2) ": "; }
+      table.custom-tbl td:nth-child(3)::before { content: var(--label-3) ": "; }
+      table.custom-tbl td:nth-child(4)::before { content: var(--label-4) ": "; }
+      table.custom-tbl td:nth-child(5)::before { content: var(--label-5) ": "; }
+      table.custom-tbl td:nth-child(6)::before { content: var(--label-6) ": "; }
+      table.custom-tbl td:nth-child(7)::before { content: var(--label-7) ": "; }
+      table.custom-tbl td:nth-child(8)::before { content: var(--label-8) ": "; }
+      table.custom-tbl td:nth-child(9)::before { content: var(--label-9) ": "; }
+      table.custom-tbl td:nth-child(10)::before { content: var(--label-10) ": "; }
+      table.custom-tbl td:nth-child(11)::before { content: var(--label-11) ": "; }
+
+      table.sim-tbl {
+        --label-2: "方向";
+        --label-3: "出场时间";
+        --label-4: "开仓价";
+        --label-5: "平仓价";
+        --label-6: "净盈亏(USD)";
+        --label-7: "收益率";
+      }
+      table.sim-tbl td:nth-child(2)::before { content: var(--label-2) ": "; }
+      table.sim-tbl td:nth-child(3)::before { content: var(--label-3) ": "; }
+      table.sim-tbl td:nth-child(4)::before { content: var(--label-4) ": "; }
+      table.sim-tbl td:nth-child(5)::before { content: var(--label-5) ": "; }
+      table.sim-tbl td:nth-child(6)::before { content: var(--label-6) ": "; }
+      table.sim-tbl td:nth-child(7)::before { content: var(--label-7) ": "; }
+
+      table.candles-tbl {
+        --label-2: "开盘";
+        --label-3: "最高";
+        --label-4: "最低";
+        --label-5: "收盘";
+        --label-6: "成交量";
+        --label-7: "RSI(14)";
+      }
+      table.candles-tbl td:nth-child(2)::before { content: var(--label-2) ": "; }
+      table.candles-tbl td:nth-child(3)::before { content: var(--label-3) ": "; }
+      table.candles-tbl td:nth-child(4)::before { content: var(--label-4) ": "; }
+      table.candles-tbl td:nth-child(5)::before { content: var(--label-5) ": "; }
+      table.candles-tbl td:nth-child(6)::before { content: var(--label-6) ": "; }
+      table.candles-tbl td:nth-child(7)::before { content: var(--label-7) ": "; }
+
+      table.guard-tbl {
+        --label-2: "动作";
+        --label-3: "标的";
+        --label-4: "金额";
+        --label-5: "拦截原因/说明";
+      }
+      table.guard-tbl td:nth-child(2)::before { content: var(--label-2) ": "; }
+      table.guard-tbl td:nth-child(3)::before { content: var(--label-3) ": "; }
+      table.guard-tbl td:nth-child(4)::before { content: var(--label-4) ": "; }
+      table.guard-tbl td:nth-child(5)::before { content: var(--label-5) ": "; }
+    }
+    .dashboard-block { margin: 1rem 0; padding: 1rem; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 12px; }
+    .dashboard-block h2 { margin: 0 0 .7rem; font-size: 1.13rem; }
+    .dashboard-block h3 { margin: 1rem 0 .45rem; font-size: .95rem; }
+    .dashboard-table { overflow-x: auto; margin: .65rem 0; }
+    #live-body > details { border-top: 1px solid var(--border); padding-top: .4rem; margin-top: 1rem; }
+    #live-body > details summary { font-weight: 650; }
+    #live-positions tbody tr { cursor: pointer; }
+    #live-positions tbody tr:is(:hover,:focus-visible,[aria-current="true"]), #live-body tr.paired td { background: #3182ed1c; }
+    #live-positions tr[aria-current="true"] td:first-child, #live-body tr.paired td:first-child { box-shadow: inset 3px 0 #3182ed; }
+    #live-body .fill-link { background: none; color: #287cd9; border: 0; padding: .2rem .35rem; font: inherit; cursor: pointer; }
+    #live-body .fill-link:hover { text-decoration: underline; }
+    #live-body .split-fill { font-size: .92em; color: var(--muted); }
+    #live-body .split-fill td:first-child { padding-left: 1.5rem; }
+    #live-body tr[hidden] { display: none; }
+    .dashboard-table table { min-width: 620px; }
+    .dashboard-table :is(th,td) { white-space: nowrap; }
+    #execution-rows tfoot :is(th,td) {
+      border-block-start: 2px solid var(--border);
+      background: var(--surface-alt);
+      font-weight: 650;
+    }
+    #market-chart { height: clamp(420px, 65vh, 680px); width: 100%; min-width: 0; }
+    .market-chart-tools { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+    .market-chart-credits { display: flex; justify-content: end; gap: .65rem; font-size: .75rem; }
+    .dashboard-block summary { cursor: pointer; margin: .6rem 0; }
+    .strategy-tablist { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+    .exchange-tablist { margin-top: 0; }
+    .strategy-tablist [aria-selected="true"] { background: #0866d5; border-color: #0866d5; color: white; }
+    .account-balance-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: .5rem; margin: 0; }
+    .account-balance-values dt { color: var(--muted); font-size: .8rem; }
+    .account-balance-values dd { margin: .2rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    #account-balance-status:empty { display: none; }
+    #trade-credentials > details { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); padding-top: .55rem; }
+    #trade-credentials > details summary { font-weight: 650; margin-bottom: 0; }
+    #trade-credentials > details[open] summary { margin-bottom: .7rem; }
+    .dashboard-table tr.trade-match td { background: color-mix(in srgb, var(--trade-color) 17%, var(--bg, white)); }
+    .dashboard-table tr.trade-match td:first-child { box-shadow: inset 4px 0 var(--trade-color); }
+    .trade-curve [aria-pressed="true"] circle { stroke: currentColor; stroke-width: 3; }
+    .trade-curve [aria-pressed="true"] { filter: drop-shadow(0 0 4px #3182ed99); }
+    [data-fills] tbody tr { cursor: pointer; }
+    [data-fills] tbody tr:is(:hover,:focus-visible) { background: #3182ed18; }
+    .trade-curve { margin-block: 1rem; border-block: 1px solid var(--border); padding: .9rem 0; }
+    .trade-curve header { display:flex; align-items:center; flex-wrap:wrap; gap:.8rem; }
+    .trade-curve header strong { margin-right:auto; }
+    .trade-curve .curve-tools { margin-top:.7rem; gap:.4rem; font-size:.88rem; }
+    .curve-tools .controls { margin:0 auto 0 0; align-items:center; }
+    .trade-curve .curve-tools { align-items:center; margin-bottom:0; }
+    .curve-tools label { cursor:pointer; font-weight:600; }
+    .curve-tools button.btn { padding:.25rem .65rem; }
+    .trade-curve .curve-tools + div { touch-action:pan-y; user-select:none; }
+    .trade-curve svg { display:block; width:100%; overflow:visible; }
+    .trade-curve output { display:block; font-size:.83rem; color:var(--muted); min-height:1.4em; }
+    .trade-curve [tabindex] { cursor:pointer; }
+    .trade-curve [tabindex]:is(:focus,:hover) circle { stroke:currentColor; stroke-width:3; }
+    @media (min-width: 920px) {
+      #trade-credentials:has(#account-balance:not([hidden])) {
+        display: grid;
+        grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr);
+        gap: 1.25rem;
+        align-items: start;
+      }
+      #account-balance { border-inline-start: 1px solid var(--border); padding-inline-start: 1.25rem; margin-block-start: 0; }
+    }
+    @media (max-width: 919px) {
+      #account-balance { margin-block-start: 1rem; }
+    }
+    [hidden]:not([hidden="until-found"]) { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Trade Live</h1>
+      </div>
+
+    </header>
+
+    <div class="tabs">
+      <div class="tablist" id="main-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="TickWire 控制台模块">
+        <button type="button" role="tab" id="tab-market" aria-selected="true">行情</button>
+        <button type="button" role="tab" id="tab-perp" aria-selected="false">策略</button>
+        <button type="button" role="tab" id="tab-spot-account" aria-selected="false">交易</button>
+      </div>
+
+      <div class="panels-stack">
+        <!-- Tab 1: Top 5 Perpetuals Optimization -->
+        <div role="tabpanel" id="panel-perp" aria-labelledby="tab-perp" hidden>
+          <div class="panel-surface">
+            <section class="dashboard-block">
+              <h2>策略与运行参数</h2>
+              <details><summary>策略规则</summary>
+                <p>EMA＋RSI 双向策略使用快慢 EMA 和 RSI 过滤判断多空。双均线策略以慢均线过滤趋势，价格突破带缓冲的入场均线开仓，回到反向阈值时退出。现有常驻策略使用已收盘 K 线。</p>
+                <p>现货 EMA＋RSI 回测支持仅做多。永续寻优按历史收益选参，含手续费和滑点。历史报告日期与实际 K 线覆盖以批次为准。</p>
+              </details>
+              <div id="running-strategies" class="dashboard-table"></div>
+              <label>寻优批次 <select id="report-history"><option value="">最新报告</option></select></label>
+              <button type="button" class="btn" id="strategy-sim">打开交互回测</button>
+              <details><summary>历史交互回测</summary><div class="dashboard-table" id="saved-backtests"></div></details>
+            </section>
+            <section class="dashboard-block" id="rolling-research">
+              <div class="chart-head"><h2>滚动寻优与止盈对比</h2><span class="note-line">样本外回测 · 不更改实盘</span></div>
+              <div class="controls">
+                <label class="field">历史 / 训练 / 验证步长（天）
+                  <select id="rolling-window">
+                    <option value="default">BTC 100 / 40 / 10，ZEC 360 / 120 / 30</option>
+                    <option value="100,40,10">两个品种 100 / 40 / 10</option>
+                    <option value="100,60,10">两个品种 100 / 60 / 10</option>
+                    <option value="60,30,5">两个品种 60 / 30 / 5</option>
+                    <option value="30,15,5">两个品种 30 / 15 / 5</option>
+                  </select>
+                </label>
+                <label class="field">ATR 周期（根）
+                  <select id="rolling-period"><option>7</option><option selected>14</option><option>21</option><option>28</option></select>
+                </label>
+                <button type="button" class="btn btn-primary" id="rolling-run">滚动寻优并回测</button>
+              </div>
+              <details><summary>止盈规则与回测口径</summary>
+                <p>BTC 15 分钟 EMA80/100，ZEC 1 小时 EMA25/30。保留原策略的 0.35% 突破信号和退出优先级。动态止盈只在收盘估算扣费后仍盈利时触发，平仓后等待新突破。</p>
+                <p>乖离率按价格相对入场均线的有利偏离计算，达到启动阈值后跟踪峰值回撤。ATR 使用 Wilder 平滑，收盘浮盈距离达到启动倍数 × 开仓前 ATR 后，按收盘价反向偏移跟踪倍数 × 当前 ATR 设置止盈线。多单只上移，空单只下移。</p>
+                <p>每期用之前的训练窗口分别选净收益最高的参数，同收益取较低回撤。只统计之后的验证段，跨期不断仓，持仓沿用开仓参数。每期盈亏含浮盈变化，最大回撤按连续收盘权益计算。</p>
+                <p>Gate 永续，每个品种独立 100 USDT，每笔 5 张。单边手续费 0.05%，滑点 0.03%，不含资金费。收盘判断，下一根开盘成交，仅在回测结束时按收盘价结清。</p>
+              </details>
+              <p id="rolling-status" class="note-line" role="status"></p>
+              <div id="rolling-results"></div>
+            </section>
+            <section class="dashboard-block" id="bias-research">
+              <div class="chart-head"><h2>动态乖离率回撤止盈</h2><span class="note-line">历史回测 · 不更改实盘</span></div>
+              <p>有利乖离率达到阈值后，从峰值回落指定百分点，且按收盘价估算扣费后仍盈利时止盈。原策略退出优先，止盈后等待新的突破。</p>
+              <div class="controls">
+                <label class="field">回测区间<select id="bias-days">
+                  <option value="">BTC 100 天 / ZEC 360 天</option>
+                  <option value="100">均为 100 天</option><option value="60">均为 60 天</option>
+                  <option value="30">均为 30 天</option>
+                </select></label>
+                <button type="button" class="btn btn-primary" id="bias-run">重新寻优并回测</button>
+              </div>
+              <details><summary>自定义参数复测</summary>
+                <div class="controls">
+                  <label class="field">BTC 启动 (%)<input id="bias-BTCT" type="number" min="0.01" max="100" step="0.01" value="5"></label>
+                  <label class="field">BTC 回撤 (百分点)<input id="bias-BTCR" type="number" min="0.01" step="0.01" value="0.3"></label>
+                  <label class="field">ZEC 启动 (%)<input id="bias-ZECT" type="number" min="0.01" max="100" step="0.01" value="12"></label>
+                  <label class="field">ZEC 回撤 (百分点)<input id="bias-ZECR" type="number" min="0.01" step="0.01" value="3"></label>
+                  <button type="button" class="btn" id="bias-test">按输入参数回测</button>
+                </div>
+              </details>
+              <p class="note-line">Gate 永续 · 每品种初始 100 USDT，每次 5 张 · 单边手续费 0.05%，滑点 0.03%，不含资金费。收盘判断，下一根开盘成交，期末收盘平仓。最大回撤按收盘权益计算。</p>
+              <p class="note-line">前 70% 按净收益选参，同收益取较低回撤。后 30% 独立验证，各区间从空仓开始。全期连续回测含选参期，不能视作样本外表现。</p>
+              <p id="bias-status" role="status"></p>
+              <div id="bias-results"></div>
+            </section>
+            <div class="top5-strip" id="perp-summary-strip">
+              <div class="contract-card">正在加载 Gate.io 前 5 成交量永续合约与近 1 年寻优报告...</div>
+            </div>
+
+            <div class="controls">
+              <label class="field">
+                时间周期筛选
+                <select id="p-tf-filter">
+                  <option value="all" selected>全部周期 (15m / 30m / 1h / 1d)</option>
+                  <option value="15m">仅 15m (近 103.6 天 / 9949 根)</option>
+                  <option value="30m">仅 30m (近 207.3 天 / 9949 根)</option>
+                  <option value="1h">仅 1h (完整 365 天 / 8760 根)</option>
+                  <option value="1d">仅 1d (完整 365 天 / 365 根)</option>
+                </select>
+              </label>
+              <label class="field">
+                合约筛选
+                <select id="p-sym-filter">
+                  <option value="all" selected>全部 Top 5 合约</option>
+                  <option value="BTC/USDT">BTC/USDT</option>
+                  <option value="ETH/USDT">ETH/USDT</option>
+                  <option value="ZEC/USDT">ZEC/USDT</option>
+                  <option value="SOL/USDT">SOL/USDT</option>
+                  <option value="XRP/USDT">XRP/USDT</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-primary" id="p-reopt">重新同步并寻优计算</button>
+            </div>
+
+            <div class="status-banner" id="p-status">正在加载 5 合约 × 4 周期双向寻优结果...</div>
+
+            <div class="strategy-tablist" id="strategy-report-tabs" role="tablist" aria-label="回测策略">
+              <button type="button" class="btn" role="tab" id="strategy-builtin" data-kind="builtin" aria-controls="strategy-builtin-panel" aria-selected="true">EMA + RSI 双向</button>
+              <button type="button" class="btn" role="tab" id="strategy-custom" data-kind="custom6020" aria-controls="strategy-custom-panel" aria-selected="false" tabindex="-1">双均线突破</button>
+            </div>
+
+            <div class="two-col">
+              <div class="chart-box">
+                <div class="chart-head">
+                  <strong>5 合约全周期最优收益对比（双向做多+做空）</strong>
+                  <span>绿=内置最优 · 蓝=自定义60/20寻优 · 灰=原始20/60</span>
+                </div>
+                <svg id="perp-bar-svg" class="chart-svg" viewBox="0 0 620 290" aria-label="永续合约双策略收益对比图"></svg>
+              </div>
+              <div class="chart-box">
+                <div class="chart-head">
+                  <strong id="p-curve-title">最优策略净值曲线（点击下方任意表格行切换）</strong>
+                  <span id="p-curve-pnl" class="note-line">-</span>
+                </div>
+                <svg id="perp-curve-svg" class="chart-svg" viewBox="0 0 620 290" aria-label="永续策略净值曲线"></svg>
+              </div>
+            </div>
+
+            <div id="strategy-builtin-panel" role="tabpanel" aria-labelledby="strategy-builtin">
+            <div tabindex="0" role="region" aria-labelledby="cap-builtin" class="table-wrapper">
+              <table class="builtin-tbl">
+                <caption id="cap-builtin">策略 1：内置双向策略（EMA + RSI）· 5 合约 × 4 周期最优参数矩阵（手续费 0.075%，滑点 0.03%）</caption>
+                <thead>
+                  <tr>
+                    <th>合约</th>
+                    <th>周期 / 样本区间</th>
+                    <th>默认参数收益</th>
+                    <th>最优参数组合</th>
+                    <th>最优双向收益</th>
+                    <th>做多盈亏</th>
+                    <th>做空盈亏</th>
+                    <th>最大回撤</th>
+                    <th>夏普</th>
+                    <th>胜率 / 笔数</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="builtin-table-body"></tbody>
+              </table>
+            </div>
+            </div>
+
+            <div id="strategy-custom-panel" role="tabpanel" aria-labelledby="strategy-custom" hidden>
+            <div class="chart-box section-gap">
+              <div class="chart-head">
+                <div>
+                  <strong>双均线 (N1 / N2) 14×14 参数收益热力图</strong>
+                  <span id="hm-meta" class="note-line" style="margin-inline-start: 0.5rem;">-</span>
+                </div>
+                <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center;">
+                  <select id="hm-symbol" aria-label="热力图合约">
+                    <option value="BTC/USDT" selected>BTC/USDT</option>
+                    <option value="ETH/USDT">ETH/USDT</option>
+                    <option value="ZEC/USDT">ZEC/USDT</option>
+                    <option value="SOL/USDT">SOL/USDT</option>
+                    <option value="XRP/USDT">XRP/USDT</option>
+                  </select>
+                  <select id="hm-tf" aria-label="热力图周期">
+                    <option value="1d" selected>1d (365天)</option>
+                    <option value="1h">1h (365天)</option>
+                    <option value="30m">30m (207天)</option>
+                    <option value="15m">15m (104天)</option>
+                  </select>
+                  <span class="note-line">橙框=20/60基准 · 蓝框★=最优参数（点击格子试算）</span>
+                </div>
+              </div>
+              <svg id="hm-svg" class="chart-svg" viewBox="0 0 880 340" aria-label="双均线N1与N2参数收益热力图"></svg>
+            </div>
+
+            <!-- Strategy 2 Table -->
+            <div tabindex="0" role="region" aria-labelledby="cap-custom" class="table-wrapper section-gap">
+              <table class="custom-tbl">
+                <caption id="cap-custom">策略 2：自定义双均线策略（N2均线上方破N1做多/下破平仓；N2均线下方破N1做空/收回平仓）· 20/60 基准 vs 纯双均线 vs 缓冲寻优</caption>
+                <thead>
+                  <tr>
+                    <th>合约</th>
+                    <th>周期 / 样本</th>
+                    <th>原始 SMA 20/60</th>
+                    <th>纯双均线最优 (N1/N2)</th>
+                    <th>纯双均线收益</th>
+                    <th>综合最优参数 (含缓冲)</th>
+                    <th>综合最优收益</th>
+                    <th>做多 / 做空盈亏</th>
+                    <th>最大回撤</th>
+                    <th>夏普</th>
+                    <th>试算</th>
+                  </tr>
+                </thead>
+                <tbody id="custom-table-body"></tbody>
+              </table>
+            </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Bidirectional Single-Contract Interactive Simulator -->
+        <div role="tabpanel" id="panel-sim" aria-labelledby="tab-perp" hidden>
+          <div class="panel-surface">
+            <div class="controls">
+              <label class="field">
+                策略类型
+                <select id="s-kind">
+                  <option value="custom6020" selected>自定义 60/20 均线双向策略</option>
+                  <option value="builtin">内置 EMA + RSI 双向策略</option>
+                </select>
+              </label>
+              <label class="field">
+                交易方向
+                <select id="s-mode">
+                  <option value="both" selected>双向开仓 (做多 + 做空)</option>
+                  <option value="long">仅做多 (Long-only)</option>
+                  <option value="short">仅做空 (Short-only)</option>
+                </select>
+              </label>
+              <label class="field">
+                永续合约
+                <select id="s-symbol">
+                  <option value="BTC/USDT" selected>BTC/USDT</option>
+                  <option value="ETH/USDT">ETH/USDT</option>
+                  <option value="ZEC/USDT">ZEC/USDT</option>
+                  <option value="SOL/USDT">SOL/USDT</option>
+                  <option value="XRP/USDT">XRP/USDT</option>
+                </select>
+              </label>
+              <label class="field">
+                周期
+                <select id="s-tf">
+                  <option value="15m">15m</option>
+                  <option value="30m">30m</option>
+                  <option value="1h" selected>1h</option>
+                  <option value="1d">1d</option>
+                </select>
+              </label>
+              <label class="field s-custom-field">
+                均线类型
+                <select id="s-ma-type">
+                  <option value="SMA">SMA</option>
+                  <option value="EMA" selected>EMA</option>
+                </select>
+              </label>
+              <label class="field s-custom-field">
+                开/平仓均线
+                <input id="s-entry-p" type="number" value="30" min="3" max="100" style="width: 76px;">
+              </label>
+              <label class="field s-custom-field">
+                方向分界均线
+                <input id="s-trend-p" type="number" value="200" min="10" max="300" style="width: 82px;">
+              </label>
+              <label class="field s-custom-field">
+                突破缓冲(%)
+                <input id="s-buf" type="number" value="0.15" min="0" max="2" step="0.05" style="width: 80px;">
+              </label>
+              <label class="field s-custom-field">
+                入场触发
+                <select id="s-cross">
+                  <option value="1">严格突破 (Cross)</option>
+                  <option value="0" selected>顺势状态 (State)</option>
+                </select>
+              </label>
+              <label class="field s-builtin-field" style="display: none;">
+                快线 EMA
+                <input id="s-fast" type="number" value="12" min="2" max="50" style="width: 74px;">
+              </label>
+              <label class="field s-builtin-field" style="display: none;">
+                慢线 EMA
+                <input id="s-slow" type="number" value="50" min="5" max="200" style="width: 74px;">
+              </label>
+              <label class="field s-builtin-field" style="display: none;">
+                RSI 买入上限
+                <input id="s-rsi-buy" type="number" value="100" min="30" max="100" style="width: 80px;">
+              </label>
+              <label class="field s-builtin-field" style="display: none;">
+                RSI 止盈下限
+                <input id="s-rsi-sell" type="number" value="101" min="50" max="101" style="width: 80px;">
+              </label>
+              <button type="button" class="btn btn-primary" id="s-run">运行双向回测</button>
+            </div>
+
+            <button type="button" class="btn" id="strategy-back">返回策略与报告</button>
+            <div class="status-banner" id="s-status">调整参数或从 Tab 1 点击“试算详情”，查看做多与做空明细流水。</div>
+            <div class="metrics-grid" id="s-metrics"></div>
+
+            <div class="chart-box">
+              <div class="chart-head">
+                <strong id="s-eq-title">双向策略净值曲线</strong>
+                <span id="s-eq-range">-</span>
+              </div>
+              <svg id="s-eq-svg" class="chart-svg" viewBox="0 0 960 230" aria-label="双向试算净值曲线"></svg>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="cap-sim" class="table-wrapper">
+              <table class="sim-tbl">
+                <caption id="cap-sim">双向开平仓回合流水 (最近 40 笔，含做多 LONG 与做空 SHORT)</caption>
+                <thead>
+                  <tr>
+                    <th>开仓时间</th>
+                    <th>方向</th>
+                    <th>平仓时间</th>
+                    <th>开仓均价</th>
+                    <th>平仓均价</th>
+                    <th>净盈亏 (USD)</th>
+                    <th>收益率</th>
+                  </tr>
+                </thead>
+                <tbody id="s-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Market Candles & Indicators -->
+        <div role="tabpanel" id="panel-market" aria-labelledby="tab-market">
+          <div class="panel-surface">
+            <div class="controls">
+              <label class="field">
+                数据源 (Provider)
+                <select id="m-provider">
+                  <option value="gateio-futures" selected>Gate.io 永续合约</option>
+                  <option value="binanceusdm">Binance USDⓈ-M</option>
+                  <option value="okx">OKX 永续</option>
+                  <option value="bitget">Bitget 永续</option>
+                  <option value="kucoinfutures">KuCoin Futures 永续</option>
+                  <option value="bybit">Bybit 永续</option>
+                  <option value="gateio">Gate.io 现货</option>
+                  <option value="coinbase">Coinbase</option>
+                  <option value="kraken">Kraken</option>
+                </select>
+              </label>
+              <label class="field">
+                合约 / 交易对
+                <select id="m-symbol">
+                  <option value="BTC/USDT" selected>BTC/USDT</option>
+                  <option value="ETH/USDT">ETH/USDT</option>
+                  <option value="ZEC/USDT">ZEC/USDT</option>
+                  <option value="SOL/USDT">SOL/USDT</option>
+                  <option value="XRP/USDT">XRP/USDT</option>
+                </select>
+              </label>
+              <label class="field">
+                周期
+                <select id="m-tf">
+                  <option value="15m">15m</option>
+                  <option value="30m">30m</option>
+                  <option value="1h" selected>1h</option>
+                  <option value="1d">1d</option>
+                </select>
+              </label>
+              <label class="field">
+                范围
+                <select id="m-since">
+                  <option value="7d">7d</option>
+                  <option value="30d" selected>30d</option>
+                  <option value="90d">90d</option>
+                  <option value="365d">365d</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-primary" id="m-refresh">刷新行情</button>
+              <label>报价刷新
+                <select id="m-refresh-rate">
+                  <option value="0">手动</option>
+                  <option value="5" selected>每 5 秒</option>
+                  <option value="10">每 10 秒</option>
+                  <option value="30">每 30 秒</option>
+                  <option value="60">每 60 秒</option>
+                </select>
+              </label>
+            </div>
+
+            <section class="dashboard-block">
+              <h2>USDT 永续合约行情</h2>
+              <div class="controls">
+                <label>交易所 <select id="board-source"></select></label>
+                <label>搜索合约 <input type="search" id="board-search" placeholder="例如 BTC"></label>
+                <a href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">TradingView 图表</a>
+              </div>
+              <p id="board-status" class="note-line"></p>
+              <div id="source-matrix" class="dashboard-table"></div>
+              <div class="controls">
+                <button type="button" class="btn" id="board-prev" disabled>上一页</button>
+                <span id="board-page"></span>
+                <button type="button" class="btn" id="board-next" disabled>下一页</button>
+              </div>
+            </section>
+            <div class="status-banner" id="m-status">切换至本标签页时自动加载 Gate.io 永续合约 K 线与指标...</div>
+            <div class="metrics-grid" id="m-metrics"></div>
+
+            <div class="chart-box">
+              <div class="chart-head">
+                <strong id="chart-title">GATEIO-FUTURES · BTC/USDT 1h K线 + EMA20/EMA50 + RSI(14)</strong>
+                <div class="market-chart-tools">
+                  <span>EMA20 · EMA50 · 成交量 · RSI(14)</span>
+                  <button type="button" class="btn btn-sm" id="market-chart-reset" disabled>重置视图</button>
+                </div>
+              </div>
+              <div id="market-chart" aria-label="交互式 K 线与技术指标图"></div>
+              <div class="market-chart-credits">
+                <a href="https://klinecharts.com/" target="_blank" rel="noopener noreferrer">KLineChart</a>
+                <a href="/vendor/klinecharts-LICENSE.txt" target="_blank" rel="noopener noreferrer">许可证</a>
+                <a href="/vendor/klinecharts-NOTICE.txt" target="_blank" rel="noopener noreferrer">版权声明</a>
+              </div>
+            </div>
+
+            <div tabindex="0" role="region" aria-labelledby="cap-candles" class="table-wrapper">
+              <table class="candles-tbl">
+                <caption id="cap-candles">最新已收盘 K 线与指标明细</caption>
+                <thead>
+                  <tr>
+                    <th>时间 (UTC)</th>
+                    <th>开盘</th>
+                    <th>最高</th>
+                    <th>最低</th>
+                    <th>收盘</th>
+                    <th>成交量</th>
+                    <th>RSI(14)</th>
+                  </tr>
+                </thead>
+                <tbody id="m-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Account Permissions & Risk Guard -->
+        <div role="tabpanel" id="panel-spot-account" aria-labelledby="tab-spot-account" hidden="until-found">
+          <div class="panel-surface">
+            <div class="strategy-tablist exchange-tablist" id="trade-exchange-tabs" role="tablist" aria-label="交易所"></div>
+            <div id="trade-exchange-panels">
+              <section id="trade-exchange-gate" role="tabpanel" aria-labelledby="trade-tab-gate">
+                <p class="note-line" id="trade-rate"></p>
+                <section class="dashboard-block" id="trade-credentials">
+                  <div>
+                    <h2 id="credential-heading">Gate.io API 密钥</h2>
+                    <p id="credential-status" class="note-line" role="status"></p>
+                    <details id="credential-settings">
+                      <summary>配置 API 密钥</summary>
+                      <form id="credential-form" autocomplete="off">
+                        <div class="controls">
+                          <label>API Key <input id="credential-api-key" type="password" maxlength="1024" autocomplete="off" required></label>
+                          <label>API Secret <input id="credential-api-secret" type="password" maxlength="1024" autocomplete="new-password" required></label>
+                          <label id="credential-passphrase-field" hidden>API Passphrase <input id="credential-passphrase" type="password" maxlength="1024" autocomplete="new-password"></label>
+                          <button type="submit" class="btn btn-primary" id="credential-save">保存密钥</button>
+                        </div>
+                        <p class="note-line" id="credential-result" role="status"></p>
+                      </form>
+                    </details>
+                  </div>
+                  <section id="account-balance" aria-labelledby="account-balance-title">
+                    <h2 id="account-balance-title">USDT 永续余额</h2>
+                    <dl class="account-balance-values">
+                      <div><dt>账户总额</dt><dd data-balance="total">—</dd></div>
+                      <div><dt>可用余额</dt><dd data-balance="available">—</dd></div>
+                      <div><dt>持仓保证金</dt><dd data-balance="margin">—</dd></div>
+                      <div><dt>未实现盈亏</dt><dd data-balance="unrealized">—</dd></div>
+                    </dl>
+                    <p id="account-balance-status" class="note-line" role="status"></p>
+                  </section>
+                  <details id="gate-contract-specs">
+                    <summary>合约规格</summary>
+                    <div id="gate-contract-specs-table" class="dashboard-table">正在读取合约规格…</div>
+                  </details>
+                  <details id="gate-operation-log">
+                    <summary>操作日志</summary>
+                    <div class="dashboard-table" id="gate-log-rows">查询账户后显示操作记录</div>
+                  </details>
+                </section>
+                <div class="strategy-tablist" id="gate-trading-tabs" role="tablist" aria-label="Gate.io 交易模式">
+                  <button type="button" class="btn" role="tab" id="gate-paper-tab" aria-controls="gate-paper-panel" aria-selected="true">模拟交易</button>
+                  <button type="button" class="btn" role="tab" id="gate-live-tab" aria-controls="gate-live-panel" aria-selected="false" tabindex="-1">实盘交易</button>
+                </div>
+                <section role="tabpanel" id="gate-paper-panel" aria-labelledby="gate-paper-tab">
+                  <section class="dashboard-block">
+                    <div class="chart-head"><h2>Gate.io 模拟执行</h2><button type="button" class="btn" id="paper-refresh">刷新账本</button></div>
+                    <p id="execution-status" role="status"></p>
+                    <div id="execution-rows" class="dashboard-table"></div>
+                    <section id="zec-forward" class="dashboard-block">
+                      <h3>线上模拟 · ZEC 1 小时策略对比</h3>
+                      <p id="zec-forward-status" class="note-line" role="status">正在同步线上账本…</p>
+                      <div id="zec-forward-rows" class="dashboard-table"></div>
+                      <p id="zec-forward-rule"></p>
+                      <details><summary>滚动训练与收益口径</summary>
+                        <p id="zec-forward-window"></p>
+                        <p>基准跟随线上原策略信号。两组各按 100 USDT、同价承接 5 张原仓位，从部署时点开始计收益及乖离率峰值，不计此前盈亏。净收益含浮盈并扣除模拟手续费和滑点，不含资金费。最大回撤按小时收盘权益计算。</p>
+                        <p>用最近 40 天历史选参，每 10 天更新。持仓沿用开仓参数。止盈后等待新的突破，原策略反向退出优先。报价约每分钟同步一次。</p>
+                      </details>
+                    </section>
+                    <div id="paper-curve" class="trade-curve">
+                      <header><strong>模拟成交与价格</strong><label>合约 <select id="paper-symbol"></select></label></header>
+                    </div>
+                    <h3>最近模拟成交</h3><div id="execution-fills" class="dashboard-table"></div>
+                  </section>
+                  <details id="paper-guard-details"><summary>模拟风控演示</summary>
+                    <div class="status-banner" id="g-status">风控护栏配置：允许标的 `[BTC/USDT, BTC/USD, ETH/USDT]` ｜ 单笔上限 `$500` ｜ 单日最大亏损 `$100` ｜ 单日最多 `5` 笔</div>
+                    <div class="controls">
+                      <button type="button" class="btn btn-ok" id="g-btn-valid">1. 合规买单 (BTC/USDT $200)</button>
+                      <button type="button" class="btn" id="g-btn-bad-sym">2. 非白名单拦截 (DOGE/USD)</button>
+                      <button type="button" class="btn" id="g-btn-over">3. 超限额拦截 (BTC/USDT $1200)</button>
+                      <button type="button" class="btn btn-danger" id="g-btn-kill">4. 触发紧急熔断 (kill)</button>
+                      <button type="button" class="btn btn-primary" id="g-btn-resume">5. 解除熔断 (resume)</button>
+                      <button type="button" class="btn" id="g-btn-reset">重置状态</button>
+                    </div>
+
+                    <div class="metrics-grid" id="g-metrics"></div>
+
+                    <div tabindex="0" role="region" aria-labelledby="cap-guard" class="table-wrapper">
+                      <table class="guard-tbl">
+                        <caption id="cap-guard">风控审计流水 (`GuardEvent` 实时记录)</caption>
+                        <thead>
+                          <tr>
+                            <th>时间</th>
+                            <th>动作</th>
+                            <th>标的</th>
+                            <th>金额 (USD)</th>
+                            <th>拦截原因 / 详情</th>
+                          </tr>
+                        </thead>
+                        <tbody id="g-table-body"></tbody>
+                      </table>
+                    </div>
+                  </details>
+                </section>
+                <section role="tabpanel" id="gate-live-panel" aria-labelledby="gate-live-tab" hidden>
+                  <section id="live-account-panel" class="dashboard-block">
+                    <div class="chart-head"><h3>Gate.io 实盘账户 · 只读</h3><button type="button" class="btn" id="live-refresh">查询账户与历史</button></div>
+                    <div class="controls">
+                      <label>合约 <select id="live-symbol" disabled></select></label>
+                      <label>开始日期 <input type="date" id="live-from"></label>
+                      <label>结束日期 <input type="date" id="live-to"></label>
+                    </div>
+                    <p id="live-status" role="status"></p>
+                    <h3>实盘持仓</h3>
+                    <div id="live-positions" class="dashboard-table"></div>
+                    <div class="strategy-tablist" id="contract-tabs" role="tablist" aria-label="持仓合约"></div>
+                    <section id="contract-panel" role="tabpanel" hidden>
+                      <div id="live-curve" class="trade-curve"><header><strong>实盘成交与价格</strong></header></div>
+                      <div class="controls" hidden>
+                        <h3 id="round-heading"></h3>
+                        <button type="button" class="btn" id="live-prev">上一页</button>
+                        <button type="button" class="btn" id="live-next">下一页</button>
+                      </div>
+                      <div id="live-body"></div>
+                    </section>
+                  </section>
+                  <details id="gate-account-details"><summary>Gate.io 账户读取详情</summary>
+                    <div class="chart-box" id="gate-account-box">
+                      <div class="note-line">正在读取 Gate.io API Key 权限与账户信息...</div>
+                    </div>
+
+                    <div class="chart-box">
+                      <div class="chart-head">
+                        <strong>跨所价差比对（Gate.io 永续 / 现货 vs Coinbase / Kraken）</strong>
+                        <button type="button" class="btn btn-sm btn-primary" id="cmp-run">刷新对比</button>
+                      </div>
+                      <div id="cmp-box" class="note-line">待加载...</div>
+                    </div>
+                  </details>
+                </section>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(n) ? '-' : Number(n).toFixed(d));
+    const fmtPrice = (n) => {
+      if (n === null || n === undefined || !Number.isFinite(n)) return '-';
+      const abs = Math.abs(n);
+      if (abs > 0 && abs < 0.01) return Number(n).toFixed(8);
+      if (abs < 1) return Number(n).toFixed(4);
+      return Number(n).toFixed(2);
+    };
+    const fmtVol = (v) => {
+      if (!Number.isFinite(v)) return '-';
+      if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+      if (v >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
+      return `$${Math.round(v).toLocaleString()}`;
+    };
+    const fmtSigned = (n, d = 2, suffix = '') => {
+      if (n === null || n === undefined || !Number.isFinite(n)) return '-';
+      return `${n >= 0 ? '+' : ''}${Number(n).toFixed(d)}${suffix}`;
+    };
+    const fmtTime = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(5, 16);
+    const fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+    // -----------------------------------------------------------------------
+    // Accessible Tabs
+    // -----------------------------------------------------------------------
+    const mainTabs = document.getElementById('main-tabs');
+    const tabs = [...mainTabs.querySelectorAll('[role="tab"]')];
+    const panels = [...document.querySelectorAll('.panels-stack > [role="tabpanel"]')];
+    import { setupDashboard } from './dashboard.mjs';
+    const dashboard = setupDashboard();
+    const simTab = {id: 'tab-sim'};
+    const loadedTabs = new Set();
+
+
+    function selectTab(tab, focus = false) {
+      tabs.forEach((t, i) => {
+        const active = t === tab || (tab === simTab && t.id === 'tab-perp');
+        t.setAttribute('aria-selected', String(active));
+        t.toggleAttribute('focusgroupstart', active);
+      });
+      panels.forEach(panel => {
+        const active = tab === simTab ? panel.id === 'panel-sim' : panel.getAttribute('aria-labelledby') === tab.id && panel.id !== 'panel-sim';
+        if (active) {
+          panel.removeAttribute('hidden');
+          panel.setAttribute('tabindex', '0');
+        } else {
+          panel.setAttribute('hidden', '');
+          panel.removeAttribute('tabindex');
+        }
+      });
+      if (tab === simTab) {
+        document.getElementById('panel-sim').focus();
+      } else tab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+      if (focus) tab.focus();
+
+      dashboard.show(tab.id);
+      if (!loadedTabs.has(tab.id)) {
+        loadedTabs.add(tab.id);
+        if (tab.id === 'tab-sim') runSim();
+        if (tab.id === 'tab-perp') loadFuturesReport();
+        if (tab.id === 'tab-market') loadMarket();
+        if (tab.id === 'tab-spot-account') {
+          const accountDetails = document.getElementById('gate-account-details');
+          accountDetails.addEventListener('toggle', () => {
+            if (accountDetails.open) { loadAccount(); runCompare(); }
+          });
+          const paperGuard = document.getElementById('paper-guard-details');
+          paperGuard.addEventListener('toggle', () => {
+            if (paperGuard.open) callGuard({ action: 'status' });
+          });
+        }
+      }
+    }
+
+    tabs.forEach((tab) => tab.addEventListener('click', () => selectTab(tab)));
+    document.getElementById('strategy-sim').onclick = () => selectTab(simTab);
+    document.getElementById('strategy-back').onclick = () => selectTab(document.getElementById('tab-perp'));
+
+    if (!Object.hasOwn(HTMLElement.prototype, 'focusGroup')) {
+      mainTabs.addEventListener('keydown', (e) => {
+        const i = tabs.indexOf(document.activeElement);
+        if (i < 0) return;
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (i + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          selectTab(tabs[next], true);
+        }
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // Generic Equity Curve SVG
+    // -----------------------------------------------------------------------
+    function renderLineCurve(svgId, curve, initialVal) {
+      const svg = document.getElementById(svgId);
+      if (!curve || !curve.length) {
+        svg.innerHTML = '';
+        return;
+      }
+      const vb = svg.viewBox.baseVal;
+      const W = vb.width || 620, H = vb.height || 290;
+      const padL = 14, padR = 72, padT = 16, padB = 26;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      let minE = Infinity, maxE = -Infinity;
+      for (const p of curve) {
+        minE = Math.min(minE, p.equity);
+        maxE = Math.max(maxE, p.equity);
+      }
+      const span = maxE - minE || 1;
+      minE -= span * 0.05;
+      maxE += span * 0.05;
+      const py = (v) => padT + ((maxE - v) / (maxE - minE)) * plotH;
+
+      const out = [];
+      for (let k = 0; k <= 4; k++) {
+        const v = minE + ((maxE - minE) * k) / 4;
+        const y = py(v);
+        out.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.12"/>`);
+        out.push(`<text x="${W - padR + 6}" y="${(y + 4).toFixed(1)}" font-size="10.5" fill="currentColor" fill-opacity="0.65">$${Math.round(v).toLocaleString()}</text>`);
+      }
+      if (initialVal >= minE && initialVal <= maxE) {
+        const y0 = py(initialVal);
+        out.push(`<line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="currentColor" stroke-dasharray="4,4" stroke-opacity="0.35"/>`);
+      }
+      const pts = curve.map((p, i) => `${(padL + (i / Math.max(1, curve.length - 1)) * plotW).toFixed(1)},${py(p.equity).toFixed(1)}`);
+      out.push(`<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${pts.join(' ')}"/>`);
+      out.push(`<text x="${padL}" y="${H - 6}" font-size="10.5" fill="currentColor" fill-opacity="0.65">${fmtDate(curve[0].time)}</text>`);
+      out.push(`<text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.65">${fmtDate(curve.at(-1).time)}</text>`);
+      svg.innerHTML = out.join('');
+    }
+
+    // -----------------------------------------------------------------------
+    // Tab 1: Perpetual Futures Dual-Strategy Optimization
+    // -----------------------------------------------------------------------
+    let futuresReport = null;
+    let strategyKind = 'builtin';
+    const selectedRows = new Map();
+    const reportTabs = [...document.querySelectorAll('#strategy-report-tabs [role="tab"]')];
+
+    function selectStrategyTab(tab) {
+      strategyKind = tab.dataset.kind;
+      for (const button of reportTabs) {
+        const active = button === tab;
+        button.setAttribute('aria-selected', String(active));
+        button.tabIndex = active ? 0 : -1;
+        document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
+      }
+      if (futuresReport) renderFuturesReport(futuresReport);
+    }
+
+    reportTabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => selectStrategyTab(tab));
+      tab.addEventListener('keydown', event => {
+        const next = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: reportTabs.length - 1}[event.key];
+        if (next == null) return;
+        event.preventDefault();
+        const target = reportTabs[(next + reportTabs.length) % reportTabs.length];
+        selectStrategyTab(target);
+        target.focus();
+      });
+    });
+
+    function renderReportCurve(row) {
+      const title = document.getElementById('p-curve-title');
+      const pnl = document.getElementById('p-curve-pnl');
+      if (!row) {
+        title.textContent = '当前筛选没有回测结果';
+        pnl.textContent = '';
+        document.getElementById('perp-curve-svg').replaceChildren();
+        return;
+      }
+      const result = row[strategyKind];
+      const metrics = result.bestMetrics;
+      title.textContent = `${row.symbol} (${row.timeframe}) · ${result.bestLabel}`;
+      pnl.textContent = `总收益 ${fmtSigned(metrics.strategyPct, 2, '%')} ｜ 做多 ${fmtSigned(metrics.longPnl, 0, '$')} ｜ 做空 ${fmtSigned(metrics.shortPnl, 0, '$')}`;
+      renderLineCurve('perp-curve-svg', result.bestEquity, 10_000);
+    }
+
+    function renderPerpSummaryBar(summaries) {
+      const svg = document.getElementById('perp-bar-svg');
+      if (!summaries.length) { svg.innerHTML = ''; return; }
+      const W = 620, H = 290, padL = 62, padR = 56, padT = 14, padB = 22;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const allVals = summaries.flatMap((s) => [
+        s.bestBuiltin.metrics.strategyPct,
+        s.bestCustom.metrics.strategyPct,
+        s.bestCustomBaseline.metrics.strategyPct,
+      ]);
+      const minV = Math.min(0, ...allVals) - 10;
+      const maxV = Math.max(20, ...allVals) + 25;
+      const span = maxV - minV || 1;
+      const xOf = (v) => padL + ((v - minV) / span) * plotW;
+      const x0 = xOf(0);
+      const groupH = plotH / summaries.length;
+
+      const out = [`<line x1="${x0.toFixed(1)}" y1="${padT}" x2="${x0.toFixed(1)}" y2="${H - padB}" stroke="currentColor" stroke-opacity="0.35"/>`];
+      summaries.forEach((s, idx) => {
+        const yBase = padT + idx * groupH;
+        const bH = Math.max(6, groupH * 0.24);
+        const bars = [
+          { v: s.bestBuiltin.metrics.strategyPct, col: 'var(--up)', y: yBase + groupH * 0.12 },
+          { v: s.bestCustom.metrics.strategyPct, col: 'var(--accent)', y: yBase + groupH * 0.40 },
+          { v: s.bestCustomBaseline.metrics.strategyPct, col: 'currentColor', op: 0.3, y: yBase + groupH * 0.68 },
+        ];
+        out.push(`<text x="${padL - 8}" y="${(yBase + groupH * 0.54).toFixed(1)}" text-anchor="end" font-size="11.5" font-weight="600" fill="currentColor">${s.symbol.replace('/USDT', '')}</text>`);
+        bars.forEach((b, bi) => {
+          const x = Math.min(x0, xOf(b.v));
+          const w = Math.max(1.5, Math.abs(xOf(b.v) - x0));
+          out.push(`<rect x="${x.toFixed(1)}" y="${b.y.toFixed(1)}" width="${w.toFixed(1)}" height="${bH.toFixed(1)}" fill="${b.col}" ${b.op ? `fill-opacity="${b.op}"` : ''} rx="2"/>`);
+          if (bi < 2) {
+            const lx = b.v >= 0 ? x + w + 4 : x - 4;
+            const anch = b.v >= 0 ? 'start' : 'end';
+            out.push(`<text x="${lx.toFixed(1)}" y="${(b.y + bH * 0.85).toFixed(1)}" text-anchor="${anch}" font-size="10" fill="${b.col}">${fmtSigned(b.v, 1, '%')}</text>`);
+          }
+        });
+      });
+      svg.innerHTML = out.join('');
+    }
+
+    function renderHeatmap() {
+      if (!futuresReport) return;
+      const sym = document.getElementById('hm-symbol').value;
+      const tf = document.getElementById('hm-tf').value;
+      const row = futuresReport.matrix.find((r) => r.symbol === sym && r.timeframe === tf);
+      const svg = document.getElementById('hm-svg');
+      const meta = document.getElementById('hm-meta');
+      if (!row || !row.custom6020.heatmap) {
+        svg.innerHTML = '';
+        meta.textContent = '暂无热力图数据';
+        return;
+      }
+
+      const hm = row.custom6020.heatmap;
+      const bestP = row.custom6020.bestParams;
+      meta.textContent = `${sym} · ${tf} · ${hm.maType} (${hm.requireCross ? '突破' : '顺势'}${hm.bufferPct ? ' · 缓冲' + (hm.bufferPct * 100).toFixed(2) + '%' : ''}) · 最优 ${row.custom6020.bestLabel}: ${fmtSigned(row.custom6020.bestMetrics.strategyPct, 1, '%')}`;
+
+      const W = 880, H = 340;
+      const padL = 64, padT = 36, padR = 18, padB = 16;
+      const cols = hm.n2List.length;
+      const rows = hm.n1List.length;
+      const cellW = (W - padL - padR) / cols;
+      const cellH = (H - padT - padB) / rows;
+
+      const vals = hm.grid.flat().filter((v) => v !== null);
+      const maxPos = Math.max(20, ...vals);
+      const minNeg = Math.min(-20, ...vals);
+
+      const cellColor = (v) => {
+        if (v === null) return 'transparent';
+        if (v >= 0) {
+          const alpha = Math.min(0.88, 0.16 + 0.72 * (v / maxPos));
+          return `rgba(46, 160, 67, ${alpha.toFixed(2)})`;
+        }
+        const alpha = Math.min(0.82, 0.14 + 0.68 * (Math.abs(v) / Math.abs(minNeg)));
+        return `rgba(248, 81, 73, ${alpha.toFixed(2)})`;
+      };
+
+      const out = [];
+      out.push(`<text x="${padL - 8}" y="${padT - 12}" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.7">N1 \\ N2</text>`);
+      hm.n2List.forEach((n2, ci) => {
+        const x = padL + ci * cellW + cellW / 2;
+        out.push(`<text x="${x.toFixed(1)}" y="${padT - 10}" text-anchor="middle" font-size="10.5" fill="currentColor" fill-opacity="0.75">${n2}</text>`);
+      });
+
+      hm.n1List.forEach((n1, ri) => {
+        const y = padT + ri * cellH;
+        out.push(`<text x="${padL - 8}" y="${(y + cellH * 0.66).toFixed(1)}" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.75">${n1}</text>`);
+        hm.n2List.forEach((n2, ci) => {
+          const v = hm.grid[ri]?.[ci] ?? null;
+          const x = padL + ci * cellW;
+          if (v === null) {
+            out.push(`<rect x="${(x + 1).toFixed(1)}" y="${(y + 1).toFixed(1)}" width="${(cellW - 2).toFixed(1)}" height="${(cellH - 2).toFixed(1)}" fill="currentColor" fill-opacity="0.04" rx="2"/>`);
+            return;
+          }
+          const isBase = n1 === 20 && n2 === 60;
+          const isBest = n1 === bestP.entryPeriod && n2 === bestP.trendPeriod;
+          const stroke = isBest ? 'var(--accent)' : isBase ? '#f59e0b' : 'transparent';
+          const sw = isBest || isBase ? 2.2 : 0;
+          out.push(
+            `<g class="hm-cell" data-n1="${n1}" data-n2="${n2}" style="cursor:pointer;">` +
+              `<title>${hm.maType} ${n1}/${n2}: ${fmtSigned(v, 2, '%')} (点击试算)</title>` +
+              `<rect x="${(x + 1).toFixed(1)}" y="${(y + 1).toFixed(1)}" width="${(cellW - 2).toFixed(1)}" height="${(cellH - 2).toFixed(1)}" fill="${cellColor(v)}" stroke="${stroke}" stroke-width="${sw}" rx="3"/>` +
+              `<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH * 0.66).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="${isBest || isBase ? '700' : '500'}" fill="currentColor">${isBest ? '★' : ''}${Math.round(v)}%</text>` +
+            `</g>`,
+          );
+        });
+      });
+
+      svg.innerHTML = out.join('');
+    }
+
+    function renderFuturesReport(report) {
+      futuresReport = report;
+      const tfFilter = document.getElementById('p-tf-filter').value;
+      const symFilter = document.getElementById('p-sym-filter').value;
+
+      document.getElementById('perp-summary-strip').innerHTML = report.contractSummaries
+        .map((s) => `
+          <div class="contract-card">
+            <div class="head">
+              <span class="sym">#${s.rank} ${s.symbol}</span>
+              <span class="vol">24h ${fmtVol(s.volume24hSettle)}</span>
+            </div>
+            <div class="row-line"><span>最新价 / 1年持有</span><span class="${s.buyHold1yPct >= 0 ? 'up' : 'down'}">$${fmtPrice(s.last)} (${fmtSigned(s.buyHold1yPct, 1, '%')})</span></div>
+            <div class="row-line"><span>纯双均线 (${s.bestCustomPure.timeframe} ${s.bestCustomPure.label})</span><strong class="up">${fmtSigned(s.bestCustomPure.metrics.strategyPct, 1, '%')}</strong></div>
+            <div class="row-line"><span>综合最优 (${s.bestCustom.timeframe}) / 内置 (${s.bestBuiltin.timeframe})</span><strong class="up">${fmtSigned(s.bestCustom.metrics.strategyPct, 1, '%')} / ${fmtSigned(s.bestBuiltin.metrics.strategyPct, 1, '%')}</strong></div>
+          </div>
+        `)
+        .join('');
+
+      renderPerpSummaryBar(report.contractSummaries);
+      renderHeatmap();
+
+      const rows = report.matrix.filter((r) => {
+        if (tfFilter !== 'all' && r.timeframe !== tfFilter) return false;
+        if (symFilter !== 'all' && r.symbol !== symFilter) return false;
+        return true;
+      });
+
+      document.getElementById('p-status').textContent =
+        `寻优完成（耗时 ${report.computeMs} ms · 手续费 ${(report.costs.feeRate * 100).toFixed(3)}% · 滑点 ${(report.costs.slippage * 100).toFixed(2)}%）：` +
+        `已对 14×14 双均线参数空间完成全网格扫描（纯双均线与含缓冲双均线分开统计），点击任意行可在右侧切换净值曲线。`;
+
+      const selected = rows.find(row => `${row.symbol}:${row.timeframe}` === selectedRows.get(strategyKind))
+        ?? rows.filter(row => row.symbol === rows[0]?.symbol).reduce((best, row) =>
+          !best || row[strategyKind].bestMetrics.strategyPct > best[strategyKind].bestMetrics.strategyPct ? row : best, null);
+      const selectedKey = selected && `${selected.symbol}:${selected.timeframe}`;
+      renderReportCurve(selected);
+
+      document.getElementById('builtin-table-body').innerHTML = rows
+        .map((r) => {
+          const d = r.builtin.defaultMetrics;
+          const b = r.builtin.bestMetrics;
+          const key = `${r.symbol}:${r.timeframe}`;
+          return `<tr class="${strategyKind === 'builtin' && selectedKey === key ? 'row-selected' : ''}" data-key="${key}" data-kind="builtin">
+            <th scope="row">${r.symbol}</th>
+            <td>${r.timeframe} (${r.candlesCount}根/${r.spanDays}d)</td>
+            <td class="${d.strategyPct >= 0 ? 'up' : 'down'}">${fmtSigned(d.strategyPct, 2, '%')}</td>
+            <td><strong>${r.builtin.bestLabel}</strong></td>
+            <td class="${b.strategyPct >= 0 ? 'up' : 'down'}"><strong>${fmtSigned(b.strategyPct, 2, '%')}</strong></td>
+            <td class="${b.longPnl >= 0 ? 'up' : 'down'}">${fmtSigned(b.longPnl, 1)}</td>
+            <td class="${b.shortPnl >= 0 ? 'up' : 'down'}">${fmtSigned(b.shortPnl, 1)}</td>
+            <td class="down">${fmt(b.maxDrawdownPct, 1)}%</td>
+            <td>${fmt(b.sharpe, 2)}</td>
+            <td>${fmt(b.winRatePct, 1)}% (${b.trades})</td>
+            <td><button type="button" class="btn btn-sm sim-jump-btn" data-kind="builtin" data-symbol="${r.symbol}" data-tf="${r.timeframe}">试算详情</button></td>
+          </tr>`;
+        })
+        .join('');
+
+      document.getElementById('custom-table-body').innerHTML = rows
+        .map((r) => {
+          const base = r.custom6020.baselineMetrics;
+          const pure = r.custom6020.pureBestMetrics;
+          const best = r.custom6020.bestMetrics;
+          const key = `${r.symbol}:${r.timeframe}`;
+          return `<tr class="${strategyKind === 'custom6020' && selectedKey === key ? 'row-selected' : ''}" data-key="${key}" data-kind="custom6020">
+            <th scope="row">${r.symbol}</th>
+            <td>${r.timeframe} (${r.candlesCount}根/${r.spanDays}d)</td>
+            <td class="${base.strategyPct >= 0 ? 'up' : 'down'}">${fmtSigned(base.strategyPct, 1, '%')}</td>
+            <td><strong>${r.custom6020.pureBestLabel}</strong></td>
+            <td class="${pure.strategyPct >= 0 ? 'up' : 'down'}"><strong>${fmtSigned(pure.strategyPct, 1, '%')}</strong></td>
+            <td><strong>${r.custom6020.bestLabel}</strong></td>
+            <td class="${best.strategyPct >= 0 ? 'up' : 'down'}"><strong>${fmtSigned(best.strategyPct, 1, '%')}</strong></td>
+            <td><span class="${best.longPnl >= 0 ? 'up' : 'down'}">${fmtSigned(best.longPnl, 0)}</span> / <span class="${best.shortPnl >= 0 ? 'up' : 'down'}">${fmtSigned(best.shortPnl, 0)}</span></td>
+            <td class="down">${fmt(best.maxDrawdownPct, 1)}%</td>
+            <td>${fmt(best.sharpe, 2)}</td>
+            <td>
+              <button type="button" class="btn btn-sm sim-jump-btn" data-kind="custom6020-pure" data-symbol="${r.symbol}" data-tf="${r.timeframe}">纯双</button>
+              <button type="button" class="btn btn-sm sim-jump-btn" data-kind="custom6020" data-symbol="${r.symbol}" data-tf="${r.timeframe}">综合</button>
+            </td>
+          </tr>`;
+        })
+        .join('');
+    }
+
+    let reportRequest = 0;
+    async function loadFuturesReport(reoptimize = false, batch = '') {
+      const request = ++reportRequest;
+      const status = document.getElementById('p-status');
+      status.textContent = reoptimize ? '正在重新拉取 Gate.io 最新合约 K 线并执行双策略网格寻优...' : '正在加载永续合约双向寻优报告...';
+      try {
+        const res = await fetch(reoptimize ? '/api/futures/optimize' : '/api/futures/report?generatedAt=' + encodeURIComponent(batch), reoptimize ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' } : {});
+        const data = await res.json();
+        if (request !== reportRequest) return;
+        if (!res.ok) throw new Error(data.error || '加载失败');
+        selectedRows.clear();
+        renderFuturesReport(data);
+      } catch (err) {
+        if (request === reportRequest) status.textContent = `加载失败：${err.message}`;
+      }
+    }
+
+    function handleTableInteraction(e) {
+      const btn = e.target.closest('.sim-jump-btn');
+      if (btn && futuresReport) {
+        const kind = btn.dataset.kind;
+        const symbol = btn.dataset.symbol;
+        const tf = btn.dataset.tf;
+        const row = futuresReport.matrix.find((r) => r.symbol === symbol && r.timeframe === tf);
+        if (!row) return;
+        const isBuiltin = kind === 'builtin';
+        document.getElementById('s-kind').value = isBuiltin ? 'builtin' : 'custom6020';
+        document.getElementById('s-mode').value = 'both';
+        document.getElementById('s-symbol').value = symbol;
+        document.getElementById('s-tf').value = tf;
+        if (isBuiltin) {
+          const p = row.builtin.bestParams;
+          document.getElementById('s-fast').value = p.fastPeriod;
+          document.getElementById('s-slow').value = p.slowPeriod;
+          document.getElementById('s-rsi-buy').value = p.rsiBuyMax;
+          document.getElementById('s-rsi-sell').value = p.rsiSellMin;
+        } else {
+          const p = kind === 'custom6020-pure' ? row.custom6020.pureBestParams : row.custom6020.bestParams;
+          document.getElementById('s-ma-type').value = p.maType;
+          document.getElementById('s-entry-p').value = p.entryPeriod;
+          document.getElementById('s-trend-p').value = p.trendPeriod;
+          document.getElementById('s-buf').value = (p.bufferPct * 100).toFixed(2);
+          document.getElementById('s-cross').value = p.requireCross ? '1' : '0';
+        }
+        syncSimFields();
+        loadedTabs.add('tab-sim');
+        selectTab(simTab);
+        runSim();
+        return;
+      }
+
+      const tr = e.target.closest('tr[data-key]');
+      if (tr && futuresReport) {
+        const { key, kind } = tr.dataset;
+        selectedRows.set(kind, key);
+        renderFuturesReport(futuresReport);
+      }
+    }
+
+    document.getElementById('builtin-table-body').addEventListener('click', handleTableInteraction);
+    document.getElementById('custom-table-body').addEventListener('click', handleTableInteraction);
+    document.getElementById('p-tf-filter').addEventListener('change', () => futuresReport && renderFuturesReport(futuresReport));
+    document.getElementById('p-sym-filter').addEventListener('change', () => futuresReport && renderFuturesReport(futuresReport));
+    document.getElementById('p-reopt').addEventListener('click', () => loadFuturesReport(true));
+    document.getElementById('hm-symbol').addEventListener('change', renderHeatmap);
+    document.getElementById('hm-tf').addEventListener('change', renderHeatmap);
+    document.getElementById('hm-svg').addEventListener('click', (e) => {
+      const cell = e.target.closest('.hm-cell');
+      if (!cell || !futuresReport) return;
+      const sym = document.getElementById('hm-symbol').value;
+      const tf = document.getElementById('hm-tf').value;
+      const row = futuresReport.matrix.find((r) => r.symbol === sym && r.timeframe === tf);
+      if (!row) return;
+      const hm = row.custom6020.heatmap;
+      document.getElementById('s-kind').value = 'custom6020';
+      document.getElementById('s-mode').value = 'both';
+      document.getElementById('s-symbol').value = sym;
+      document.getElementById('s-tf').value = tf;
+      document.getElementById('s-ma-type').value = hm.maType;
+      document.getElementById('s-entry-p').value = cell.dataset.n1;
+      document.getElementById('s-trend-p').value = cell.dataset.n2;
+      document.getElementById('s-buf').value = (hm.bufferPct * 100).toFixed(2);
+      document.getElementById('s-cross').value = hm.requireCross ? '1' : '0';
+      syncSimFields();
+      loadedTabs.add('tab-sim');
+      selectTab(simTab);
+      runSim();
+    });
+
+    // -----------------------------------------------------------------------
+    // Tab 2: Bidirectional Single-Contract Simulator
+    // -----------------------------------------------------------------------
+    function syncSimFields() {
+      const isCustom = document.getElementById('s-kind').value === 'custom6020';
+      document.querySelectorAll('.s-custom-field').forEach((el) => { el.style.display = isCustom ? '' : 'none'; });
+      document.querySelectorAll('.s-builtin-field').forEach((el) => { el.style.display = isCustom ? 'none' : ''; });
+    }
+    document.getElementById('s-kind').addEventListener('change', syncSimFields);
+    syncSimFields();
+
+    async function runSim() {
+      const status = document.getElementById('s-status');
+      const kind = document.getElementById('s-kind').value;
+      const mode = document.getElementById('s-mode').value;
+      const symbol = document.getElementById('s-symbol').value;
+      const tf = document.getElementById('s-tf').value;
+      status.textContent = `正在运行 ${symbol} (${tf}, ${mode}) 双向回测...`;
+
+      try {
+        const body = {
+          symbol,
+          timeframe: tf,
+          strategyKind: kind,
+          mode,
+          maType: document.getElementById('s-ma-type').value,
+          entryPeriod: Number(document.getElementById('s-entry-p').value),
+          trendPeriod: Number(document.getElementById('s-trend-p').value),
+          bufferPct: Number(document.getElementById('s-buf').value) / 100,
+          requireCross: document.getElementById('s-cross').value === '1',
+          fastPeriod: Number(document.getElementById('s-fast').value),
+          slowPeriod: Number(document.getElementById('s-slow').value),
+          rsiBuyMax: Number(document.getElementById('s-rsi-buy').value),
+          rsiSellMin: Number(document.getElementById('s-rsi-sell').value),
+        };
+        const res = await fetch('/api/futures/simulate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || '回测失败');
+
+        const m = d.metrics;
+        status.textContent = `完成：${d.symbol} · ${d.timeframe} · ${d.candlesCount} 根 K 线 (${d.firstDate} ~ ${d.lastDate}, ${d.spanDays}天) · 同期买入持有 ${fmtSigned(m.buyHoldPct, 2, '%')}`;
+        document.getElementById('s-eq-title').textContent = `${d.symbol} ${d.timeframe} (${mode}) 净值曲线`;
+        document.getElementById('s-eq-range').textContent = `初始 $${fmt(m.initialCash, 0)} → 期末 $${fmt(m.finalEquity, 2)}`;
+
+        document.getElementById('s-metrics').innerHTML = [
+          { label: '期末净值', val: `$${fmt(m.finalEquity)}` },
+          { label: '策略总收益率', val: fmtSigned(m.strategyPct, 2, '%'), cls: m.strategyPct >= 0 ? 'up' : 'down' },
+          { label: '做多净盈亏 / 胜率', val: `${fmtSigned(m.longPnl, 1, '$')} (${fmt(m.longWinRatePct, 0)}% / ${m.longTrades}笔)`, cls: m.longPnl >= 0 ? 'up' : 'down' },
+          { label: '做空净盈亏 / 胜率', val: `${fmtSigned(m.shortPnl, 1, '$')} (${fmt(m.shortWinRatePct, 0)}% / ${m.shortTrades}笔)`, cls: m.shortPnl >= 0 ? 'up' : 'down' },
+          { label: '最大回撤 / 夏普', val: `${fmt(m.maxDrawdownPct, 1)}% / ${fmt(m.sharpe, 2)}`, cls: 'down' },
+          { label: '总笔数 / 总手续费', val: `${m.trades} 笔 / $${fmt(m.totalFees)}` },
+        ]
+          .map((c) => `<div class="metric-card"><div class="label">${c.label}</div><div class="val ${c.cls || ''}">${c.val}</div></div>`)
+          .join('');
+
+        renderLineCurve('s-eq-svg', d.equity, m.initialCash);
+        document.getElementById('s-table-body').innerHTML = d.trades
+          .map((t) => `<tr>
+            <th scope="row">${fmtTime(t.entryTime)}</th>
+            <td><span class="side-pill ${t.side === 'short' ? 'side-short' : 'side-long'}">${t.side === 'short' ? '做空 SHORT' : '做多 LONG'}</span></td>
+            <td>${fmtTime(t.exitTime)}</td>
+            <td>$${fmtPrice(t.entryPrice)}</td>
+            <td>$${fmtPrice(t.exitPrice)}</td>
+            <td class="${t.pnl >= 0 ? 'up' : 'down'}">${fmtSigned(t.pnl, 2)}</td>
+            <td class="${t.return >= 0 ? 'up' : 'down'}">${fmtSigned(t.return * 100, 2, '%')}</td>
+          </tr>`)
+          .join('');
+      } catch (err) {
+        status.textContent = `试算失败：${err.message}`;
+      }
+    }
+    document.getElementById('s-run').addEventListener('click', runSim);
+
+    // -----------------------------------------------------------------------
+    // Tab 3: Market Candles & Indicators
+    // -----------------------------------------------------------------------
+    let marketRequest = 0;
+    let marketController;
+    async function loadMarket() {
+      const request = ++marketRequest;
+      marketController?.abort();
+      marketController = new AbortController();
+      const provider = document.getElementById('m-provider').value;
+      let symbol = document.getElementById('m-symbol').value;
+      if (['coinbase','kraken'].includes(provider) && symbol.endsWith('/USDT')) symbol = symbol.replace('/USDT', '/USD');
+      const timeframe = document.getElementById('m-tf').value;
+      const since = document.getElementById('m-since').value;
+      const status = document.getElementById('m-status');
+      status.textContent = `正在从 ${provider} 加载 ${symbol} (${timeframe}, ${since})...`;
+
+      try {
+        const res = await fetch(`/api/market?provider=${encodeURIComponent(provider)}&symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&since=${encodeURIComponent(since)}`, {signal: marketController.signal});
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || '请求失败');
+
+        if (request !== marketRequest) return;
+        document.getElementById('chart-title').textContent = `${d.provider.toUpperCase()} · ${d.symbol} ${d.timeframe} K线 + EMA20/EMA50 + RSI(14)`;
+        status.textContent = `加载完成：共 ${d.totalCandles} 根已收盘 K 线 · 耗时 ${d.loadMs} ms (网络请求 ${d.fetchCalls} 次) · 缺口=${d.quality.gaps} 重复=${d.quality.duplicates}`;
+
+        const q = d.quote, l = d.latest || {};
+        document.getElementById('m-metrics').innerHTML = [
+          { label: '最新买一 / 卖一', val: q ? `${fmtPrice(q.bid)} / ${fmtPrice(q.ask)}` : '-' },
+          { label: '最新收盘价', val: fmtPrice(l.close) },
+          { label: 'RSI (14)', val: fmt(l.rsi14), cls: l.rsi14 < 35 ? 'up' : l.rsi14 > 70 ? 'down' : '' },
+          { label: 'EMA 20 / 50', val: `${fmtPrice(l.ema20)} / ${fmtPrice(l.ema50)}` },
+          { label: 'MACD Hist', val: fmtPrice(l.macd?.histogram), cls: (l.macd?.histogram ?? 0) >= 0 ? 'up' : 'down' },
+          { label: 'ATR (14)', val: fmtPrice(l.atr14) },
+        ]
+          .map((c) => `<div class="metric-card"><div class="label">${c.label}</div><div class="val ${c.cls || ''}">${c.val}</div></div>`)
+          .join('');
+
+        document.getElementById('m-table-body').innerHTML = d.series
+          .slice(-20)
+          .reverse()
+          .map((c) => `<tr>
+            <th scope="row">${fmtTime(c.time)}</th>
+            <td>${fmtPrice(c.open)}</td>
+            <td>${fmtPrice(c.high)}</td>
+            <td>${fmtPrice(c.low)}</td>
+            <td class="${c.close >= c.open ? 'up' : 'down'}">${fmtPrice(c.close)}</td>
+            <td>${fmt(c.volume, 2)}</td>
+            <td>${fmt(c.rsi14)}</td>
+          </tr>`)
+          .join('');
+        const {renderMarketChart, resetChartView} = await import('./market-chart.mjs');
+        if (request !== marketRequest) return;
+        renderMarketChart(document.getElementById('market-chart'), d);
+        const reset = document.getElementById('market-chart-reset');
+        reset.disabled = !d.series.length;
+        reset.onclick = resetChartView;
+      } catch (err) {
+        if (request === marketRequest) status.textContent = `加载失败：${err.message}`;
+      }
+    }
+    document.getElementById('m-refresh').addEventListener('click', loadMarket);
+    ['m-provider', 'm-symbol', 'm-tf', 'm-since'].forEach((id) => document.getElementById(id).addEventListener('change', loadMarket));
+
+    // -----------------------------------------------------------------------
+    // Tab 4: Account Permissions, Compare & Risk Guard
+    // -----------------------------------------------------------------------
+    async function loadAccount() {
+      const box = document.getElementById('gate-account-box');
+      const html = value => String(value).replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      })[ch]);
+      try {
+        const res = await fetch('/api/gateio/account');
+        const a = await res.json();
+        if (!res.ok) throw new Error(a.error || '账户读取失败');
+
+        const spotStr = a.spotBalances.length
+          ? a.spotBalances.map((b) => `${html(b.currency)}: ${b.available < 0.001 ? b.available.toExponential(2) : fmt(b.available, 4)}`).join(' · ')
+          : '无可用现货余额';
+        const futStr = a.futuresUsdt
+          ? `可用 ${fmt(a.futuresUsdt.available, 2)} USDT (历史盈亏 ${fmt(a.futuresUsdt.historyPnl, 2)})`
+          : '未开通 / 无权限';
+        const feeStr = a.feeTier
+          ? `Maker ${fmt(a.feeTier.makerFee * 100, 2)}% / Taker ${fmt(a.feeTier.takerFee * 100, 2)}%`
+          : '-';
+
+        box.innerHTML = `
+          <div class="metrics-grid" style="margin-block-end: 0.4rem;">
+            <div class="metric-card"><div class="label">API Key (脱敏) / UID</div><div class="val">${html(a.maskedKey)} · ${a.userId ?? '-'}</div></div>
+            <div class="metric-card"><div class="label">现货手续费率</div><div class="val">${feeStr}</div></div>
+            <div class="metric-card"><div class="label">现货账户余额</div><div class="val">${spotStr}</div></div>
+            <div class="metric-card"><div class="label">USDT 永续合约账户</div><div class="val">${futStr}</div></div>
+          </div>
+          <div class="perm-list">
+            ${a.permissions
+              .map(
+                (p) => `<span class="perm-pill ${p.granted ? 'perm-ok' : 'perm-no'}" title="${html(p.detail)}">${p.granted ? '✓' : '✕'} ${html(p.label)} (${html(p.scope)})</span>`,
+              )
+              .join('')}
+          </div>
+        `;
+      } catch (err) {
+        box.textContent = 'Gate.io 账户与权限查询失败 · ' + err.message;
+      }
+    }
+
+    async function runCompare() {
+      const box = document.getElementById('cmp-box');
+      box.textContent = '正在拉取 Gate.io 永续/现货 vs Coinbase / Kraken 过去 3 天 1h K 线对比...';
+      try {
+        const res = await fetch('/api/compare');
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || '对比失败');
+        box.innerHTML = d.sources
+          .map(
+            (s) => `<div>基准 <strong>${d.reference.provider} (${d.reference.symbol})</strong> vs <strong>${s.provider} (${s.symbol})</strong>：共有 ${s.common} 根 · 缺失 ${s.missing} · 平均价差 <strong>${fmt(s.meanAbsDiffPct, 4)}%</strong> · 最大价差 ${fmt(s.maxAbsDiffPct, 4)}%</div>`,
+          )
+          .join('');
+      } catch (err) {
+        box.textContent = `对比失败：${err.message}`;
+      }
+    }
+    document.getElementById('cmp-run').addEventListener('click', runCompare);
+
+    async function callGuard(payload) {
+      const status = document.getElementById('g-status');
+      try {
+        const res = await fetch('/api/guard-test', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Guard 接口错误');
+
+        if (d.action === 'order') {
+          status.textContent = d.ok
+            ? `下单放行：订单 ${d.result.order.id} (${d.result.order.instrument.symbol} $${d.result.proposal.notional})`
+            : `风控拦截 [${d.reason}]：${d.message}`;
+        } else if (d.action === 'kill') {
+          status.textContent = `紧急熔断已开启：killSwitch=${d.killed}，所有新订单将被拒绝。`;
+        } else if (d.action === 'resume') {
+          status.textContent = `熔断已解除：killSwitch=${d.killed}。`;
+        } else if (d.action === 'reset') {
+          status.textContent = '模拟风控护栏状态已重置。';
+        }
+
+        document.getElementById('g-metrics').innerHTML = [
+          { label: '熔断状态', val: d.killed ? 'KILLED (拦截中)' : 'ACTIVE (正常)', cls: d.killed ? 'down' : 'up' },
+          { label: '白名单标的', val: d.limits.instruments.join(', ') },
+          { label: '单笔金额上限', val: `$${d.limits.maxOrderNotional}` },
+          { label: '审计事件总数', val: String(d.events.length) },
+        ]
+          .map((c) => `<div class="metric-card"><div class="label">${c.label}</div><div class="val ${c.cls || ''}">${c.val}</div></div>`)
+          .join('');
+
+        document.getElementById('g-table-body').innerHTML = d.events
+          .map((ev) => `<tr>
+            <th scope="row">${fmtTime(ev.time)}</th>
+            <td class="${ev.action === 'placed' ? 'up' : ev.action === 'refused' || ev.action === 'kill' ? 'down' : ''}">${ev.action}</td>
+            <td>${ev.instrument || '-'}</td>
+            <td>${ev.notional !== null ? '$' + fmt(ev.notional) : '-'}</td>
+            <td>${ev.reason ? `[${ev.reason}] ` : ''}${ev.message || ev.orderId || '-'}</td>
+          </tr>`)
+          .join('');
+      } catch (err) {
+        status.textContent = `风控演示异常：${err.message}`;
+      }
+    }
+
+    document.getElementById('g-btn-valid').addEventListener('click', () => callGuard({ action: 'order', instrument: 'BTC/USDT', side: 'buy', notional: 200 }));
+    document.getElementById('g-btn-bad-sym').addEventListener('click', () => callGuard({ action: 'order', instrument: 'DOGE/USD', side: 'buy', notional: 50 }));
+    document.getElementById('g-btn-over').addEventListener('click', () => callGuard({ action: 'order', instrument: 'BTC/USDT', side: 'buy', notional: 1200 }));
+    document.getElementById('g-btn-kill').addEventListener('click', () => callGuard({ action: 'kill', reason: '控制台人工点击紧急熔断' }));
+    document.getElementById('g-btn-resume').addEventListener('click', () => callGuard({ action: 'resume' }));
+    document.getElementById('g-btn-reset').addEventListener('click', () => callGuard({ action: 'reset' }));
+
+    // Initial load for Tab 1
+    document.getElementById('report-history').onchange = event => loadFuturesReport(false, event.target.value);
+    selectTab(document.getElementById('tab-market'));
+  </script>
+</body>
+</html>

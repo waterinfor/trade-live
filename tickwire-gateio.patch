@@ -1,0 +1,1891 @@
+diff --git a/.gitignore b/.gitignore
+index c2721ae..050a0f2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -3,3 +3,5 @@ dist/
+ coverage/
+ *.log
+ .env
++*key*.txt
++gateio-key.txt
+diff --git a/src/backtest/backtest.ts b/src/backtest/backtest.ts
+index 1ab60d1..67386d3 100644
+--- a/src/backtest/backtest.ts
++++ b/src/backtest/backtest.ts
+@@ -6,7 +6,7 @@ export interface StrategyContext {
+   readonly candle: Candle;
+   /** Index of `candle` in the input. */
+   readonly index: number;
+-  /** Units currently held (long only, never negative). */
++  /** Units currently held (positive = long, negative = short when `allowShort` is true). */
+   readonly position: number;
+   readonly cash: number;
+   /** Cash plus position valued at the current close. */
+@@ -14,12 +14,21 @@ export interface StrategyContext {
+   /** The last `n` closed candles, oldest first, ending with the current one. Never includes future candles. */
+   lookback(n: number): readonly Candle[];
+   /**
+-   * Market buy, filled at the next candle's open (plus slippage and fees).
++   * Market buy (open/add long), filled at the next candle's open (plus slippage and fees).
+    * Without `quantity`, spends all the cash available at fill time.
+    */
+   buy(quantity?: number): void;
+-  /** Market sell, filled at the next candle's open. Without `quantity`, sells the whole position. */
++  /** Market sell (reduce/close long), filled at the next candle's open. Without `quantity`, sells the whole long position. */
+   sell(quantity?: number): void;
++  /**
++   * Market short (open/add short, requires `allowShort: true`), filled at the next candle's open.
++   * Without `quantity`, uses all free collateral at 1x notional.
++   */
++  short(quantity?: number): void;
++  /** Market cover (reduce/close short), filled at the next candle's open. Without `quantity`, covers the whole short position. */
++  cover(quantity?: number): void;
++  /** Close any open position (long or short) at the next candle's open. */
++  close(): void;
+ }
+ 
+ export type Strategy = (ctx: StrategyContext) => void;
+@@ -41,6 +50,8 @@ export interface BacktestOptions {
+   periodsPerYear?: number;
+   /** Close any open position at the last candle's close (default true). */
+   closeAtEnd?: boolean;
++  /** Allow opening short positions via `ctx.short()` / `ctx.cover()` (default false). */
++  allowShort?: boolean;
+ }
+ 
+ export interface BacktestFill {
+@@ -52,8 +63,9 @@ export interface BacktestFill {
+   fee: number;
+ }
+ 
+-/** A round trip: from a flat position to a long position and back to flat. */
++/** A round trip: from a flat position to a long or short position and back to flat. */
+ export interface BacktestRoundTrip {
++  side: 'long' | 'short';
+   entryTime: number;
+   exitTime: number;
+   /** Average entry price (slippage included). */
+@@ -100,7 +112,7 @@ export interface BacktestResult {
+   unfilledOrders: number;
+ }
+ 
+-type Order = { side: 'buy' | 'sell'; quantity?: number };
++type Order = { kind: 'buy' | 'sell' | 'short' | 'cover' | 'close'; quantity?: number };
+ 
+ const EPS = 1e-12;
+ 
+@@ -109,6 +121,7 @@ interface Settings {
+   feeRate: number;
+   slippage: number;
+   closeAtEnd: boolean;
++  allowShort: boolean;
+ }
+ 
+ function settings(options: BacktestOptions): Settings {
+@@ -117,6 +130,7 @@ function settings(options: BacktestOptions): Settings {
+     feeRate: options.feeRate ?? 0.001,
+     slippage: options.slippage ?? 0.0005,
+     closeAtEnd: options.closeAtEnd ?? true,
++    allowShort: options.allowShort ?? false,
+   };
+   if (!(s.initialCash > 0)) throw new InvalidArgumentError('backtest: initialCash must be positive');
+   if (!(s.feeRate >= 0 && s.feeRate < 1)) throw new InvalidArgumentError('backtest: feeRate must be in [0, 1)');
+@@ -137,19 +151,23 @@ function validateCandles(candles: readonly Candle[]): void {
+ }
+ 
+ interface OpenTrade {
++  side: 'long' | 'short';
+   entryTime: number;
+-  /** Units still held. */
++  /** Units still held (always positive). */
+   qty: number;
+-  /** Cost basis of the units still held, fees included. */
+-  cost: number;
+-  bought: number;
+-  boughtValue: number;
+-  sold: number;
+-  soldValue: number;
++  /**
++   * Long: cost basis of units still held (notional + entry fees).
++   * Short: net proceeds of units still shorted (notional - entry fees).
++   */
++  basis: number;
++  enteredQty: number;
++  enteredValue: number;
++  exitedQty: number;
++  exitedValue: number;
+   realized: number;
+ }
+ 
+-/** Cash, position, fills and round trips of a long-only account. */
++/** Cash, position, fills and round trips of a 1x account (long-only by default, bidirectional when `allowShort`). */
+ class Account {
+   cash: number;
+   position = 0;
+@@ -163,11 +181,31 @@ class Account {
+   }
+ 
+   execute(order: Order, time: number, basePrice: number): void {
+-    if (order.side === 'buy') this.buy(time, basePrice, order.quantity);
+-    else this.sell(time, basePrice, order.quantity);
++    if (order.kind === 'buy') this.buy(time, basePrice, order.quantity);
++    else if (order.kind === 'sell') this.sell(time, basePrice, order.quantity);
++    else if (order.kind === 'short') this.short(time, basePrice, order.quantity);
++    else if (order.kind === 'cover') this.cover(time, basePrice, order.quantity);
++    else if (this.position > EPS) this.sell(time, basePrice, undefined);
++    else if (this.position < -EPS) this.cover(time, basePrice, undefined);
++  }
++
++  /** Liquidate a 1x short if intra-bar high wipes out all collateral (`cash + position * high <= 0`). */
++  checkShortLiquidation(time: number, high: number): void {
++    if (this.position >= -EPS || !this.open || this.open.side !== 'short') return;
++    if (this.cash + this.position * high > 0) return;
++    const qty = -this.position;
++    const liqPrice = Math.max(EPS, this.cash / qty);
++    this.fills.push({ time, side: 'buy', quantity: qty, price: liqPrice, fee: 0 });
++    this.open.realized += this.open.basis - qty * liqPrice;
++    this.open.exitedQty += qty;
++    this.open.exitedValue += qty * liqPrice;
++    this.cash = 0;
++    this.position = 0;
++    this.closeTrade(this.open, time);
+   }
+ 
+   private buy(time: number, basePrice: number, quantity?: number): void {
++    if (this.position < -EPS) return;
+     const price = basePrice * (1 + this.s.slippage);
+     const affordable = this.cash / (price * (1 + this.s.feeRate));
+     const qty = Math.min(quantity ?? affordable, affordable);
+@@ -178,42 +216,86 @@ class Account {
+     this.position += qty;
+     this.totalFees += fee;
+     this.fills.push({ time, side: 'buy', quantity: qty, price, fee });
+-    const open = (this.open ??= { entryTime: time, qty: 0, cost: 0, bought: 0, boughtValue: 0, sold: 0, soldValue: 0, realized: 0 });
++    const open = (this.open ??= { side: 'long', entryTime: time, qty: 0, basis: 0, enteredQty: 0, enteredValue: 0, exitedQty: 0, exitedValue: 0, realized: 0 });
+     open.qty += qty;
+-    open.cost += notional + fee;
+-    open.bought += qty;
+-    open.boughtValue += notional;
++    open.basis += notional + fee;
++    open.enteredQty += qty;
++    open.enteredValue += notional;
+   }
+ 
+   private sell(time: number, basePrice: number, quantity?: number): void {
+     const open = this.open;
++    if (!open || open.side !== 'long' || this.position <= EPS) return;
+     const qty = Math.min(quantity ?? this.position, this.position);
+-    if (!(qty > EPS) || !open) return;
++    if (!(qty > EPS)) return;
+     const price = basePrice * (1 - this.s.slippage);
+     const notional = qty * price;
+     const fee = notional * this.s.feeRate;
+     this.cash += notional - fee;
+     this.totalFees += fee;
+     this.fills.push({ time, side: 'sell', quantity: qty, price, fee });
+-    const costShare = open.cost * (qty / open.qty);
++    const costShare = open.basis * (qty / open.qty);
+     open.realized += notional - fee - costShare;
+-    open.cost -= costShare;
++    open.basis -= costShare;
+     open.qty -= qty;
+-    open.sold += qty;
+-    open.soldValue += notional;
++    open.exitedQty += qty;
++    open.exitedValue += notional;
++    this.position -= qty;
++    if (this.position <= EPS * Math.max(1, open.enteredQty)) this.closeTrade(open, time);
++  }
++
++  private short(time: number, basePrice: number, quantity?: number): void {
++    if (!this.s.allowShort || this.position > EPS) return;
++    const price = basePrice * (1 - this.s.slippage);
++    const freeCollateral = Math.max(0, this.cash + 2 * this.position * price);
++    const affordable = freeCollateral / (price * (1 + this.s.feeRate));
++    const qty = Math.min(quantity ?? affordable, affordable);
++    if (!(qty > EPS)) return;
++    const notional = qty * price;
++    const fee = notional * this.s.feeRate;
++    this.cash += notional - fee;
+     this.position -= qty;
+-    if (this.position <= EPS * Math.max(1, open.bought)) this.closeTrade(open, time);
++    this.totalFees += fee;
++    this.fills.push({ time, side: 'sell', quantity: qty, price, fee });
++    const open = (this.open ??= { side: 'short', entryTime: time, qty: 0, basis: 0, enteredQty: 0, enteredValue: 0, exitedQty: 0, exitedValue: 0, realized: 0 });
++    open.qty += qty;
++    open.basis += notional - fee;
++    open.enteredQty += qty;
++    open.enteredValue += notional;
++  }
++
++  private cover(time: number, basePrice: number, quantity?: number): void {
++    const open = this.open;
++    if (!open || open.side !== 'short' || this.position >= -EPS) return;
++    const held = -this.position;
++    const qty = Math.min(quantity ?? held, held);
++    if (!(qty > EPS)) return;
++    const price = basePrice * (1 + this.s.slippage);
++    const notional = qty * price;
++    const fee = notional * this.s.feeRate;
++    this.cash = Math.max(0, this.cash - notional - fee);
++    this.totalFees += fee;
++    this.fills.push({ time, side: 'buy', quantity: qty, price, fee });
++    const proceedsShare = open.basis * (qty / open.qty);
++    open.realized += proceedsShare - (notional + fee);
++    open.basis -= proceedsShare;
++    open.qty -= qty;
++    open.exitedQty += qty;
++    open.exitedValue += notional;
++    this.position += qty;
++    if (-this.position <= EPS * Math.max(1, open.enteredQty)) this.closeTrade(open, time);
+   }
+ 
+   private closeTrade(open: OpenTrade, time: number): void {
+     this.position = 0;
+-    const entryCost = open.boughtValue * (1 + this.s.feeRate);
++    const entryCost = open.enteredValue * (1 + this.s.feeRate);
+     this.trades.push({
++      side: open.side,
+       entryTime: open.entryTime,
+       exitTime: time,
+-      entryPrice: open.boughtValue / open.bought,
+-      exitPrice: open.soldValue / open.sold,
+-      quantity: open.bought,
++      entryPrice: open.enteredValue / open.enteredQty,
++      exitPrice: open.exitedValue / open.exitedQty,
++      quantity: open.enteredQty,
+       pnl: open.realized,
+       return: entryCost > 0 ? open.realized / entryCost : 0,
+     });
+@@ -221,15 +303,16 @@ class Account {
+   }
+ }
+ 
+-function order(side: Order['side'], quantity: number | undefined): Order {
+-  if (quantity === undefined) return { side };
+-  if (!(quantity > 0)) throw new InvalidArgumentError(`${side}: quantity must be positive`);
+-  return { side, quantity };
++function order(kind: Order['kind'], quantity?: number): Order {
++  if (quantity === undefined) return { kind };
++  if (!(quantity > 0)) throw new InvalidArgumentError(`${kind}: quantity must be positive`);
++  return { kind, quantity };
+ }
+ 
+ /**
+- * Event-driven backtest on candles, long only. The strategy runs after each candle closes;
+- * its orders fill at the next candle's open, so it can never trade on prices it has not seen yet.
++ * Event-driven backtest on candles (long-only by default, bidirectional when `allowShort: true`).
++ * The strategy runs after each candle closes; its orders fill at the next candle's open,
++ * so it can never trade on prices it has not seen yet.
+  */
+ export function backtest(options: BacktestOptions): BacktestResult {
+   const { candles, strategy } = options;
+@@ -245,7 +328,9 @@ export function backtest(options: BacktestOptions): BacktestResult {
+     const candle = candles[i]!;
+     const due = pending;
+     pending = [];
++    account.checkShortLiquidation(candle.time, candle.open);
+     for (const o of due) account.execute(o, candle.time, candle.open);
++    account.checkShortLiquidation(candle.time, candle.high);
+ 
+     strategy({
+       candle,
+@@ -256,10 +341,16 @@ export function backtest(options: BacktestOptions): BacktestResult {
+       lookback: (n) => candles.slice(Math.max(0, i + 1 - Math.max(0, Math.floor(n))), i + 1),
+       buy: (quantity) => void pending.push(order('buy', quantity)),
+       sell: (quantity) => void pending.push(order('sell', quantity)),
++      short: (quantity) => {
++        if (!s.allowShort) throw new InvalidArgumentError('short: set allowShort: true in backtest options');
++        pending.push(order('short', quantity));
++      },
++      cover: (quantity) => void pending.push(order('cover', quantity)),
++      close: () => void pending.push(order('close')),
+     });
+ 
+-    if (i === candles.length - 1 && s.closeAtEnd) account.execute({ side: 'sell' }, candle.time, candle.close);
+-    if (account.position > 0) exposed++;
++    if (i === candles.length - 1 && s.closeAtEnd) account.execute({ kind: 'close' }, candle.time, candle.close);
++    if (Math.abs(account.position) > EPS) exposed++;
+     equity.push({ time: candle.time, equity: account.cash + account.position * candle.close });
+   }
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index 48fcef8..63e6370 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -7,7 +7,8 @@ import type { Candle } from './core/types.js';
+ import { createProvider } from './providers/create.js';
+ import { checkCandles } from './series/check.js';
+ import { loadCandles } from './series/load.js';
+-import { defaultCacheDir, FileStore } from './series/store.js';
++import { join } from 'node:path';
++import { defaultPath, SQLiteStore } from './series/sqlite.js';
+ import { periodFloor } from './series/time.js';
+ import { readFile } from 'node:fs/promises';
+ import { fillsFromCsv, fillsToCsv } from './history/csv.js';
+@@ -38,7 +39,7 @@ Usage:
+ Custom sources: --plugin ./my-source.mjs (repeatable) or TICKWIRE_PLUGINS=a.mjs,b.mjs loads files whose
+ default export is a provider definition ({ id, timeframes, getCandles }) or { providers, fillSources }.
+ 
+-Providers: binance, coinbase, kraken, alpaca (APCA_API_KEY_ID / APCA_API_SECRET_KEY), ibkr (your Client Portal Gateway),
++Providers: binance, coinbase, kraken, gateio, gateio-futures, alpaca (APCA_API_KEY_ID / APCA_API_SECRET_KEY), ibkr (your Client Portal Gateway),
+ jupiter (Solana token prices, quotes only), oanda (forex and metals: EUR/USD, XAU/USD; OANDA_PRACTICE_TOKEN).
+ Instruments: BTC/USDT, ETH/USD, AAPL, futures ES@2026-12, forex EUR/USD and gold XAU/USD (oanda). Timeframes: 1m 5m 15m 1h 4h 1d 1w 1M.
+ 
+@@ -49,7 +50,7 @@ Options for candles and check:
+   --forming                 append the candle still forming
+   --format json|jsonl|csv   candles output (default json: a summary plus the candles)
+   --no-cache                fetch everything, keep nothing
+-  --cache-dir <dir>         default: $TICKWIRE_CACHE or ~/.cache/tickwire
++  --cache-dir <dir>         use <dir>/trade-live.sqlite; default: TRADE_LIVE_DB or the project database
+ 
+ Trades import reads the trader's own read-only key from the environment: BINANCE_API_KEY/BINANCE_API_SECRET,
+ COINBASE_API_KEY/COINBASE_API_SECRET/COINBASE_API_PASSPHRASE, KRAKEN_API_KEY/KRAKEN_API_SECRET, APCA_* (--paper),
+@@ -86,9 +87,14 @@ function args(positionals: string[], n: number, usage: string): string[] {
+   return positionals;
+ }
+ 
++function databasePath(values: Record<string, unknown>) {
++  if (typeof values['cache-dir'] === 'string') return join(values['cache-dir'], 'trade-live.sqlite');
++  return process.env.TRADE_LIVE_DB || (process.env.TICKWIRE_CACHE ? join(process.env.TICKWIRE_CACHE, 'trade-live.sqlite') : defaultPath);
++}
++
+ async function store(values: Record<string, unknown>) {
+   if (values['no-cache']) return undefined;
+-  return new FileStore(typeof values['cache-dir'] === 'string' ? values['cache-dir'] : await defaultCacheDir());
++  return new SQLiteStore(databasePath(values));
+ }
+ 
+ async function candles(pos: string[], values: Record<string, unknown>): Promise<Candle[]> {
+@@ -165,10 +171,10 @@ async function quoteCommand(pos: string[]) {
+ }
+ 
+ async function cacheCommand(pos: string[], values: Values) {
+-  const dir = typeof values['cache-dir'] === 'string' ? values['cache-dir'] : await defaultCacheDir();
+-  if (pos[1] === 'path') return out({ path: dir });
++  const path = databasePath(values);
++  if (pos[1] === 'path') return out({ path });
+   if (pos[1] !== 'clear') throw new InvalidArgumentError('usage: tickwire cache path | clear [<provider> <instrument> <timeframe>]');
+-  const fs = new FileStore(dir);
++  const fs = new SQLiteStore(path);
+   const [, , providerId, symbol, tf] = pos;
+   if (providerId && symbol && tf) {
+     parseTimeframe(tf);
+@@ -221,6 +227,7 @@ async function compareCommand(pos: string[], values: Values) {
+     return { provider: createProvider(id), instrument: instrument(sym ?? symbol!) };
+   });
+   const r = await compareCandles(list, symbol!, tf as Timeframe, {
++    store: await store(values),
+     from: (values.since as string | undefined) ?? '7d',
+     ...(values.to !== undefined ? { to: values.to as string } : {}),
+   });
+diff --git a/src/connect/compare.ts b/src/connect/compare.ts
+index dffd951..eba9525 100644
+--- a/src/connect/compare.ts
++++ b/src/connect/compare.ts
+@@ -6,8 +6,11 @@ import type { Candle } from '../core/types.js';
+ import type { TimeInput } from '../core/util.js';
+ import type { CandleSource } from '../history/context.js';
+ import { resolveTime, type Duration } from '../series/time.js';
++import { loadCandles } from '../series/load.js';
++import type { CandleStore } from '../series/store.js';
+ 
+ export interface CompareOptions {
++  store?: CandleStore;
+   /** Start: a time or a duration back from now (default `7d`). */
+   from?: TimeInput | Duration;
+   to?: TimeInput | Duration;
+@@ -103,7 +106,9 @@ export async function compareCandles(sources: readonly Input[], instrument: Inst
+   const tolerancePct = options.tolerancePct ?? 0.5;
+   const list = sources.map((s) => asSource(s, instrument));
+   const series = await Promise.all(
+-    list.map(async (s) =>
++    list.map(async (s) => options.store
++      ? (await loadCandles({ provider: s.provider, instrument: s.instrument, timeframe, from, to, store: options.store, signal: options.signal })).filter(c => c.time >= from)
++      :
+       (await s.provider.getCandles(s.instrument, timeframe, { from, to, limit: 50_000, ...(options.signal ? { signal: options.signal } : {}) })).filter((c) => c.closed),
+     ),
+   );
+diff --git a/src/gateio/client.ts b/src/gateio/client.ts
+new file mode 100644
+index 0000000..7b1ada8
+--- /dev/null
++++ b/src/gateio/client.ts
+@@ -0,0 +1,441 @@
++import { systemClock, type Clock } from '../core/clock.js';
++import { AuthenticationError, InvalidArgumentError, ProviderError, RateLimitError, type TickwireError } from '../core/errors.js';
++import { HttpClient, retryAfterMs, type FetchLike, type HttpMethod, type Query } from '../core/http.js';
++import { RateLimiter, type RateLimitOptions } from '../core/rate-limiter.js';
++import { isRecord } from '../core/util.js';
++import { env } from '../history/import/common.js';
++import { hmac, sha512, toHex } from '../history/sign.js';
++
++const ID = 'gateio';
++export const GATEIO_BASE_URL = 'https://api.gateio.ws';
++
++/** Stablecoins excluded by default when ranking non-stablecoin top volume pairs against USDT. */
++export const GATEIO_STABLECOINS: readonly string[] = [
++  'USDC',
++  'FDUSD',
++  'DAI',
++  'TUSD',
++  'BUSD',
++  'USDE',
++  'PYUSD',
++  'USDT',
++  'USDD',
++  'FRAX',
++  'USD1',
++];
++
++/** Non-crypto perpetual contracts (TradFi commodities/equities/ETFs) excluded when ranking top crypto futures. */
++export const GATEIO_NON_CRYPTO_FUTURES: readonly string[] = [
++  'XAU',
++  'XAG',
++  'SOXL',
++  'TQQQ',
++  'SQQQ',
++  'NVDA',
++  'TSLA',
++  'AAPL',
++  'COIN',
++  'MSTR',
++  'SPY',
++  'QQQ',
++  'AMD',
++  'META',
++  'AMZN',
++  'GOOGL',
++  'MSFT',
++];
++
++export interface GateioFuturesTicker {
++  rank: number;
++  contract: string;
++  symbol: string;
++  base: string;
++  quote: string;
++  last: number;
++  markPrice: number;
++  changePct24h: number;
++  volume24hSettle: number;
++  fundingRate: number;
++  takerFeeRate: number;
++  makerFeeRate: number;
++}
++
++export interface GateioClientOptions {
++  apiKey?: string;
++  apiSecret?: string;
++  baseUrl?: string;
++  rateLimit?: RateLimitOptions;
++  fetch?: FetchLike;
++  clock?: Clock;
++  timeoutMs?: number;
++  retries?: number;
++}
++
++export interface GateioTopTicker {
++  rank: number;
++  currencyPair: string;
++  symbol: string;
++  base: string;
++  quote: string;
++  last: number;
++  changePct24h: number;
++  baseVolume: number;
++  quoteVolume: number;
++  high24h: number;
++  low24h: number;
++}
++
++export interface GateioPermissionScope {
++  scope: string;
++  label: string;
++  granted: boolean;
++  detail: string;
++}
++
++export interface GateioAccountOverview {
++  userId?: number;
++  maskedKey: string;
++  hasCredentials: boolean;
++  feeTier?: {
++    takerFee: number;
++    makerFee: number;
++    gtDiscount: boolean;
++  };
++  spotBalances: { currency: string; available: number; locked: number }[];
++  openSpotOrderGroups?: number;
++  futuresUsdt?: {
++    available: number;
++    total: number;
++    unrealizedPnl: number;
++    historyPnl: number;
++    historyDnw: number;
++  };
++  permissions: GateioPermissionScope[];
++}
++
++export function maskApiKey(key: string): string {
++  const clean = key.trim();
++  if (clean.length <= 8) return clean ? '****' : 'unset';
++  return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
++}
++
++/**
++ * Compute Gate.io API v4 HMAC-SHA512 signature:
++ * `Hex(HMAC_SHA512(secret, METHOD + "\n" + PATH + "\n" + QUERY + "\n" + SHA512_HEX(BODY) + "\n" + TIMESTAMP))`.
++ */
++export async function gateioSignature(input: {
++  method: string;
++  path: string;
++  query?: string;
++  body?: string;
++  timestampSec: string;
++  secret: string;
++}): Promise<string> {
++  const bodyHash = toHex(await sha512(input.body ?? ''));
++  const payload = [input.method.toUpperCase(), input.path, input.query ?? '', bodyHash, input.timestampSec].join('\n');
++  return toHex(await hmac('SHA-512', input.secret, payload));
++}
++
++function gateioError(status: number, body: unknown, headers: Headers): TickwireError | undefined {
++  const label = isRecord(body) && typeof body.label === 'string' ? body.label : undefined;
++  const message = isRecord(body) && typeof body.message === 'string' ? body.message : undefined;
++  if (status === 401 || status === 403 || label === 'INVALID_KEY' || label === 'INVALID_SIGNATURE' || label === 'FORBIDDEN') {
++    return new AuthenticationError(`${ID}: ${message ?? label ?? `HTTP ${status}`}`, { provider: ID });
++  }
++  if (status === 429) {
++    const after = retryAfterMs(headers);
++    return new RateLimitError(`${ID}: rate limited (HTTP 429)`, { provider: ID, ...(after !== undefined ? { retryAfterMs: after } : {}) });
++  }
++  if (message || label) {
++    return new ProviderError(`${ID}: ${message ?? label}`, { provider: ID, status, ...(label ? { code: label } : {}) });
++  }
++  return undefined;
++}
++
++/**
++ * Gate.io REST v4 client supporting public market data and HMAC-SHA512 authenticated read queries.
++ */
++export class GateioClient {
++  readonly baseUrl: string;
++  private readonly http: HttpClient;
++  private readonly clock: Clock;
++  private readonly apiKey: string | undefined;
++  private readonly apiSecret: string | undefined;
++
++  constructor(options: GateioClientOptions = {}) {
++    this.clock = options.clock ?? systemClock;
++    this.baseUrl = (options.baseUrl ?? GATEIO_BASE_URL).replace(/\/$/, '');
++    this.apiKey = options.apiKey ?? env('GATEIO_API_KEY');
++    this.apiSecret = options.apiSecret ?? env('GATEIO_API_SECRET');
++    this.http = new HttpClient({
++      provider: ID,
++      baseUrl: this.baseUrl,
++      limiter: new RateLimiter(options.rateLimit ?? { capacity: 30, refillPerSecond: 25 }, this.clock),
++      clock: this.clock,
++      ...(options.fetch ? { fetch: options.fetch } : {}),
++      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
++      ...(options.retries !== undefined ? { retries: options.retries } : {}),
++      mapError: gateioError,
++    });
++  }
++
++  get maskedKey(): string {
++    return this.apiKey ? maskApiKey(this.apiKey) : 'unset';
++  }
++
++  async publicGet<T = unknown>(path: string, query: Query = {}, signal?: AbortSignal): Promise<T> {
++    return this.http.get<T>(path, query, signal ? { signal } : {});
++  }
++
++  async signedCall<T = unknown>(
++    method: HttpMethod,
++    path: string,
++    init: { query?: Query; body?: unknown; signal?: AbortSignal } = {},
++  ): Promise<T> {
++    if (!this.apiKey || !this.apiSecret) {
++      throw new AuthenticationError(`${ID}: missing API key/secret. Set GATEIO_API_KEY and GATEIO_API_SECRET or pass options.`, {
++        provider: ID,
++      });
++    }
++    const key = this.apiKey;
++    const secret = this.apiSecret;
++    const bodyStr = init.body === undefined ? undefined : JSON.stringify(init.body);
++    const { data } = await this.http.send<T>(path, {
++      method,
++      ...(init.query ? { query: init.query } : {}),
++      ...(bodyStr !== undefined ? { body: bodyStr, headers: { 'content-type': 'application/json' } } : {}),
++      ...(init.signal ? { signal: init.signal } : {}),
++      sign: async (prepared) => {
++        const u = new URL(prepared.url);
++        const timestampSec = String(Math.floor(this.clock.now() / 1000));
++        const sign = await gateioSignature({
++          method: prepared.method,
++          path: u.pathname,
++          query: u.search.startsWith('?') ? u.search.slice(1) : u.search,
++          ...(prepared.body !== undefined ? { body: prepared.body } : {}),
++          timestampSec,
++          secret,
++        });
++        return {
++          ...prepared,
++          headers: {
++            ...prepared.headers,
++            KEY: key,
++            Timestamp: timestampSec,
++            SIGN: sign,
++          },
++        };
++      },
++    });
++    return data;
++  }
++
++  /**
++   * Fetch Gate.io spot tickers ranked by 24h quote volume.
++   * Leveraged ETF pairs (`etf_net_value` present) are always excluded; stablecoin pairs are excluded by default.
++   */
++  async topSpotTickers(options: {
++    limit?: number;
++    quote?: string;
++    excludeStablecoins?: boolean;
++    signal?: AbortSignal;
++  } = {}): Promise<{ tickers: GateioTopTicker[]; excludedStablecoins: string[] }> {
++    const limit = options.limit ?? 10;
++    if (!(Number.isInteger(limit) && limit > 0)) {
++      throw new InvalidArgumentError('topSpotTickers: limit must be a positive integer');
++    }
++    const quote = (options.quote ?? 'USDT').toUpperCase();
++    const excludeStables = options.excludeStablecoins ?? true;
++    const suffix = `_${quote}`;
++    const raw = await this.publicGet<unknown>('/api/v4/spot/tickers', {}, options.signal);
++    if (!Array.isArray(raw)) throw new ProviderError(`${ID}: unexpected tickers payload`, { provider: ID });
++
++    const stableSet = new Set(GATEIO_STABLECOINS);
++    const excludedStablecoins: string[] = [];
++    const sorted = raw
++      .filter(isRecord)
++      .filter((r) => typeof r.currency_pair === 'string' && r.currency_pair.endsWith(suffix) && !r.etf_net_value)
++      .sort((a, b) => Number(b.quote_volume ?? 0) - Number(a.quote_volume ?? 0));
++
++    const tickers: GateioTopTicker[] = [];
++    for (const r of sorted) {
++      const pair = r.currency_pair as string;
++      const base = pair.slice(0, pair.length - suffix.length);
++      if (excludeStables && stableSet.has(base)) {
++        if (tickers.length < limit) excludedStablecoins.push(`${base}/${quote}`);
++        continue;
++      }
++      tickers.push({
++        rank: tickers.length + 1,
++        currencyPair: pair,
++        symbol: `${base}/${quote}`,
++        base,
++        quote,
++        last: Number(r.last ?? 0),
++        changePct24h: Number(r.change_percentage ?? 0),
++        baseVolume: Number(r.base_volume ?? 0),
++        quoteVolume: Number(r.quote_volume ?? 0),
++        high24h: Number(r.high_24h ?? 0),
++        low24h: Number(r.low_24h ?? 0),
++      });
++      if (tickers.length >= limit) break;
++    }
++
++    return { tickers, excludedStablecoins };
++  }
++
++  /**
++   * Fetch Gate.io USDT Perpetual Futures contracts ranked by 24h settle/quote volume.
++   * Excludes TradFi/ETF contracts (e.g. XAU, SOXL) by default so only crypto perpetuals are ranked.
++   */
++  async topFuturesTickers(options: {
++    limit?: number;
++    excludeNonCrypto?: boolean;
++    signal?: AbortSignal;
++  } = {}): Promise<GateioFuturesTicker[]> {
++    const limit = options.limit ?? 5;
++    if (!(Number.isInteger(limit) && limit > 0)) {
++      throw new InvalidArgumentError('topFuturesTickers: limit must be a positive integer');
++    }
++    const excludeNonCrypto = options.excludeNonCrypto ?? true;
++    const [rawTickers, rawContracts] = await Promise.all([
++      this.publicGet<unknown>('/api/v4/futures/usdt/tickers', {}, options.signal),
++      this.publicGet<unknown>('/api/v4/futures/usdt/contracts', {}, options.signal),
++    ]);
++    if (!Array.isArray(rawTickers) || !Array.isArray(rawContracts)) {
++      throw new ProviderError(`${ID}: unexpected futures tickers/contracts payload`, { provider: ID });
++    }
++    const contractMap = new Map<string, Record<string, unknown>>();
++    for (const c of rawContracts) {
++      if (isRecord(c) && typeof c.name === 'string') contractMap.set(c.name, c);
++    }
++    const nonCrypto = new Set(GATEIO_NON_CRYPTO_FUTURES);
++    const sorted = rawTickers
++      .filter(isRecord)
++      .filter((r) => typeof r.contract === 'string' && r.contract.endsWith('_USDT'))
++      .sort(
++        (a, b) =>
++          Number(b.volume_24h_settle ?? b.volume_24h_quote ?? 0) -
++          Number(a.volume_24h_settle ?? a.volume_24h_quote ?? 0),
++      );
++
++    const out: GateioFuturesTicker[] = [];
++    for (const r of sorted) {
++      const contract = r.contract as string;
++      const base = contract.slice(0, contract.length - 5);
++      if (excludeNonCrypto && nonCrypto.has(base)) continue;
++      const meta = contractMap.get(contract);
++      out.push({
++        rank: out.length + 1,
++        contract,
++        symbol: `${base}/USDT`,
++        base,
++        quote: 'USDT',
++        last: Number(r.last ?? 0),
++        markPrice: Number(r.mark_price ?? r.last ?? 0),
++        changePct24h: Number(r.change_percentage ?? 0),
++        volume24hSettle: Number(r.volume_24h_settle ?? r.volume_24h_quote ?? 0),
++        fundingRate: Number(r.funding_rate ?? meta?.funding_rate ?? 0),
++        takerFeeRate: Number(meta?.taker_fee_rate ?? 0.00075),
++        makerFeeRate: Number(meta?.maker_fee_rate ?? -0.0001),
++      });
++      if (out.length >= limit) break;
++    }
++    return out;
++  }
++
++  /**
++   * Probe read-only Gate.io account & permission endpoints individually so missing scopes (HTTP 403)
++   * are reported clearly without failing the whole overview.
++   */
++  async inspectAccount(signal?: AbortSignal): Promise<GateioAccountOverview> {
++    if (!this.apiKey || !this.apiSecret) {
++      return {
++        maskedKey: 'unset',
++        hasCredentials: false,
++        spotBalances: [],
++        permissions: [],
++      };
++    }
++
++    const probe = async <T>(
++      scope: string,
++      label: string,
++      path: string,
++      query: Query = {},
++    ): Promise<{ perm: GateioPermissionScope; data?: T }> => {
++      try {
++        const data = await this.signedCall<T>('GET', path, { query, ...(signal ? { signal } : {}) });
++        return { perm: { scope, label, granted: true, detail: 'HTTP 200 OK' }, data };
++      } catch (err) {
++        const msg = err instanceof Error ? err.message.replace(/^gateio:\s*/i, '') : String(err);
++        return { perm: { scope, label, granted: false, detail: msg } };
++      }
++    };
++
++    const [feeRes, spotAccRes, openOrdersRes, myTradesRes, futuresRes, walletRes, detailRes] = await Promise.all([
++      probe<Record<string, unknown>>('spot/fee', '现货费率与UID', '/api/v4/spot/fee', { currency_pair: 'BTC_USDT' }),
++      probe<Record<string, unknown>[]>('spot/accounts', '现货账户余额', '/api/v4/spot/accounts'),
++      probe<unknown[]>('spot/open_orders', '现货当前挂单', '/api/v4/spot/open_orders'),
++      probe<unknown[]>('spot/my_trades', '现货历史成交', '/api/v4/spot/my_trades', { limit: 1 }),
++      probe<Record<string, unknown>>('futures/usdt/accounts', 'USDT永续合约账户', '/api/v4/futures/usdt/accounts'),
++      probe<Record<string, unknown>>('wallet/total_balance', '统一钱包总资产', '/api/v4/wallet/total_balance'),
++      probe<Record<string, unknown>>('account/detail', '主账户详情', '/api/v4/account/detail'),
++    ]);
++
++    const permissions = [
++      feeRes.perm,
++      spotAccRes.perm,
++      openOrdersRes.perm,
++      myTradesRes.perm,
++      futuresRes.perm,
++      walletRes.perm,
++      detailRes.perm,
++    ];
++
++    const spotBalances = Array.isArray(spotAccRes.data)
++      ? spotAccRes.data
++          .filter(isRecord)
++          .map((r) => ({
++            currency: String(r.currency ?? ''),
++            available: Number(r.available ?? 0),
++            locked: Number(r.locked ?? 0),
++          }))
++          .filter((b) => b.currency && (b.available > 0 || b.locked > 0))
++      : [];
++
++    const feeData = feeRes.data;
++    const userId = feeData && Number.isFinite(Number(feeData.user_id)) ? Number(feeData.user_id) : undefined;
++    const feeTier =
++      feeData && feeData.taker_fee !== undefined
++        ? {
++            takerFee: Number(feeData.taker_fee),
++            makerFee: Number(feeData.maker_fee ?? feeData.taker_fee),
++            gtDiscount: Boolean(feeData.gt_discount),
++          }
++        : undefined;
++
++    const fut = futuresRes.data;
++    const futHist = fut && isRecord(fut.history) ? fut.history : undefined;
++    const futuresUsdt = fut
++      ? {
++          available: Number(fut.available ?? 0),
++          total: Number(fut.total ?? 0),
++          unrealizedPnl: Number(fut.unrealised_pnl ?? 0),
++          historyPnl: Number(futHist?.pnl ?? 0),
++          historyDnw: Number(futHist?.dnw ?? 0),
++        }
++      : undefined;
++
++    return {
++      maskedKey: this.maskedKey,
++      hasCredentials: true,
++      ...(userId !== undefined ? { userId } : {}),
++      ...(feeTier ? { feeTier } : {}),
++      spotBalances,
++      ...(Array.isArray(openOrdersRes.data) ? { openSpotOrderGroups: openOrdersRes.data.length } : {}),
++      ...(futuresUsdt ? { futuresUsdt } : {}),
++      permissions,
++    };
++  }
++}
+diff --git a/src/gateio/futures.ts b/src/gateio/futures.ts
+new file mode 100644
+index 0000000..1cb6be2
+--- /dev/null
++++ b/src/gateio/futures.ts
+@@ -0,0 +1,252 @@
++import { systemClock, type Clock } from '../core/clock.js';
++import { NotSupportedError, ProviderError } from '../core/errors.js';
++import { HttpClient } from '../core/http.js';
++import { instrument as toInstrument, type InstrumentLike } from '../core/instrument.js';
++import type { CandleQuery, Provider, ProviderCapabilities, RequestOptions } from '../core/provider.js';
++import { RateLimiter } from '../core/rate-limiter.js';
++import { createReconnectingStream, type StreamOptions, type TickStream, type WebSocketConstructor } from '../core/stream.js';
++import { parseTimeframe, type Timeframe } from '../core/timeframe.js';
++import type { Candle, Quote, Trade } from '../core/types.js';
++import { isRecord, num } from '../core/util.js';
++import type { ProviderOptions } from '../providers/options.js';
++import { collectCandles, normalizeCandles, resolveQuery } from '../providers/paging.js';
++import { GATEIO_BASE_URL } from './client.js';
++
++const ID = 'gateio-futures';
++
++/** TickWire timeframe -> Gate.io USDT Perpetual v4 candlestick interval. */
++const INTERVAL: Record<string, string> = {
++  '1m': '1m',
++  '5m': '5m',
++  '15m': '15m',
++  '30m': '30m',
++  '1h': '1h',
++  '4h': '4h',
++  '8h': '8h',
++  '1d': '1d',
++  '1w': '7d',
++};
++
++const STEP_MS: Record<string, number> = {
++  '1m': 60_000,
++  '5m': 300_000,
++  '15m': 900_000,
++  '30m': 1_800_000,
++  '1h': 3_600_000,
++  '4h': 14_400_000,
++  '8h': 28_800_000,
++  '1d': 86_400_000,
++  '1w': 7 * 86_400_000,
++};
++
++export const GATEIO_FUTURES_TIMEFRAMES = Object.keys(INTERVAL) as Timeframe[];
++
++/** Gate.io futures REST candlesticks supports up to 2000 bars per call and 10 000 recent points. */
++const PAGE = 1900;
++const MAX_HISTORY = 9950;
++
++/**
++ * Gate.io USDT Perpetual Futures v4 market data (REST + WebSocket feed).
++ */
++export class GateioFuturesProvider implements Provider {
++  readonly id = ID;
++  readonly capabilities: ProviderCapabilities = {
++    candleTimeframes: GATEIO_FUTURES_TIMEFRAMES,
++    streamTimeframes: GATEIO_FUTURES_TIMEFRAMES,
++    candlesFromTrades: false,
++    maxHistoryCandles: MAX_HISTORY,
++  };
++
++  private readonly http: HttpClient;
++  private readonly clock: Clock;
++  private readonly wsUrl: string;
++  private readonly WebSocket: WebSocketConstructor | undefined;
++
++  constructor(options: ProviderOptions = {}) {
++    this.clock = options.clock ?? systemClock;
++    this.wsUrl = options.wsUrl ?? 'wss://fx-ws.gateio.ws/v4/ws/usdt';
++    this.WebSocket = options.WebSocket;
++    this.http = new HttpClient({
++      provider: ID,
++      baseUrl: options.baseUrl ?? GATEIO_BASE_URL,
++      limiter: new RateLimiter(options.rateLimit ?? { capacity: 30, refillPerSecond: 25 }, this.clock),
++      clock: this.clock,
++      ...(options.fetch ? { fetch: options.fetch } : {}),
++      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
++      ...(options.retries !== undefined ? { retries: options.retries } : {}),
++      mapError: (status, body) => {
++        if (status !== 429 && isRecord(body) && typeof body.message === 'string') {
++          return new ProviderError(`${ID}: ${body.message}`, { provider: ID, status });
++        }
++        return undefined;
++      },
++    });
++  }
++
++  nativeSymbol(input: InstrumentLike): string {
++    const inst = toInstrument(input);
++    if (inst.native) return inst.native;
++    if (inst.assetClass !== 'crypto' && inst.assetClass !== 'future') {
++      throw new NotSupportedError(`${ID}: expected a crypto/perpetual pair like BTC/USDT (got ${inst.symbol})`, { provider: ID });
++    }
++    return `${inst.base}_${inst.quote || 'USDT'}`;
++  }
++
++  async getCandles(input: InstrumentLike, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
++    const contract = this.nativeSymbol(input);
++    const interval = INTERVAL[timeframe];
++    const step = STEP_MS[timeframe];
++    if (interval === undefined || step === undefined) {
++      throw new NotSupportedError(`${ID}: timeframe ${timeframe} is not supported (use ${GATEIO_FUTURES_TIMEFRAMES.join(', ')})`, { provider: ID });
++    }
++    const now = this.clock.now();
++    const q = resolveQuery(query, now);
++    const minFrom = now - MAX_HISTORY * step;
++    const bounded = q.from !== undefined ? { ...q, from: Math.max(q.from, minFrom) } : q;
++    if (bounded.from !== undefined && bounded.from > bounded.to) return [];
++
++    const fetchWindow = async (startMs: number, endMs: number, signal?: AbortSignal): Promise<Candle[]> => {
++      const fromSec = Math.floor(startMs / 1000);
++      const toSec = Math.floor(endMs / 1000);
++      const rows = await this.http.get<unknown>(
++        '/api/v4/futures/usdt/candlesticks',
++        { contract, interval, from: fromSec, to: toSec },
++        signal ? { signal } : {},
++      );
++      if (!Array.isArray(rows)) throw new ProviderError(`${ID}: unexpected candlesticks payload`, { provider: ID });
++      const currentNow = this.clock.now();
++      return normalizeCandles(rows.map((row) => parseFuturesRow(row, step, currentNow)));
++    };
++
++    const floor = (t: number) => Math.floor(t / step) * step;
++    const candles = await collectCandles(
++      {
++        pageSize: PAGE,
++        forward: async (from, to, n, signal) => {
++          for (let start = Math.ceil(from / 1000) * 1000; start <= to; start += n * step) {
++            const end = Math.min(to, start + n * step - 1000);
++            const page = await fetchWindow(start, end, signal);
++            if (page.length > 0) return page;
++          }
++          return [];
++        },
++        backward: async (to, n, signal) => {
++          const end = floor(to);
++          return (await fetchWindow(end - (n - 1) * step, end, signal)).slice(-n);
++        },
++      },
++      bounded,
++      query.signal,
++    );
++    return normalizeCandles(candles);
++  }
++
++  async getQuote(input: InstrumentLike, options: RequestOptions = {}): Promise<Quote> {
++    const inst = toInstrument(input);
++    const contract = this.nativeSymbol(inst);
++    const [book, tickers] = await Promise.all([
++      this.http.get<unknown>('/api/v4/futures/usdt/order_book', { contract, limit: 1 }, options),
++      this.http.get<unknown>('/api/v4/futures/usdt/tickers', { contract }, options),
++    ]);
++    if (!isRecord(book) || !Array.isArray(book.bids) || !Array.isArray(book.asks)) {
++      throw new ProviderError(`${ID}: unexpected order_book payload`, { provider: ID });
++    }
++    const bid = isRecord(book.bids[0]) ? book.bids[0] : undefined;
++    const ask = isRecord(book.asks[0]) ? book.asks[0] : undefined;
++    if (!bid || !ask) throw new ProviderError(`${ID}: empty order book`, { provider: ID });
++    const ticker = Array.isArray(tickers) && isRecord(tickers[0]) ? tickers[0] : undefined;
++    const time = typeof book.update === 'number' ? Math.round(book.update * 1000) : this.clock.now();
++    return {
++      instrument: inst,
++      time,
++      bid: num(bid.p, 'bid', ID),
++      bidSize: num(bid.s, 'bid size', ID),
++      ask: num(ask.p, 'ask', ID),
++      askSize: num(ask.s, 'ask size', ID),
++      ...(ticker && ticker.last !== undefined ? { last: num(ticker.last, 'last', ID) } : {}),
++    };
++  }
++
++  streamTrades(input: InstrumentLike, options: StreamOptions = {}): TickStream<Trade> {
++    const inst = toInstrument(input);
++    const contract = this.nativeSymbol(inst);
++    return createReconnectingStream<Trade>({
++      ...options,
++      provider: ID,
++      url: this.wsUrl,
++      clock: this.clock,
++      ...(this.WebSocket ? { WebSocket: this.WebSocket } : {}),
++      session: {
++        onOpen: (send) =>
++          send({
++            time: Math.floor(this.clock.now() / 1000),
++            channel: 'futures.trades',
++            event: 'subscribe',
++            payload: [contract],
++          }),
++        onMessage: (msg) => {
++          if (!isRecord(msg)) return [];
++          if (msg.channel !== 'futures.trades' || msg.event !== 'update' || !Array.isArray(msg.result)) return [];
++          return msg.result.filter(isRecord).map((r) => ({
++            instrument: inst,
++            id: String(r.id ?? ''),
++            time: r.create_time_ms !== undefined ? Number(r.create_time_ms) : Number(r.create_time) * 1000,
++            price: num(r.price, 'price', ID),
++            size: Math.abs(num(r.size, 'size', ID)),
++            side: Number(r.size) >= 0 ? 'buy' : 'sell',
++          }));
++        },
++      },
++    });
++  }
++
++  streamCandles(input: InstrumentLike, timeframe: Timeframe, options: StreamOptions = {}): TickStream<Candle> {
++    const interval = INTERVAL[timeframe];
++    const step = STEP_MS[timeframe];
++    if (interval === undefined || step === undefined) {
++      parseTimeframe(timeframe);
++      throw new NotSupportedError(`${ID}: stream timeframe ${timeframe} is not supported`, { provider: ID });
++    }
++    const contract = this.nativeSymbol(input);
++    return createReconnectingStream<Candle>({
++      ...options,
++      provider: ID,
++      url: this.wsUrl,
++      clock: this.clock,
++      ...(this.WebSocket ? { WebSocket: this.WebSocket } : {}),
++      session: {
++        onOpen: (send) =>
++          send({
++            time: Math.floor(this.clock.now() / 1000),
++            channel: 'futures.candlesticks',
++            event: 'subscribe',
++            payload: [interval, contract],
++          }),
++        onMessage: (msg) => {
++          if (!isRecord(msg)) return [];
++          if (msg.channel !== 'futures.candlesticks' || msg.event !== 'update' || !Array.isArray(msg.result)) return [];
++          const now = this.clock.now();
++          return msg.result.filter(isRecord).map((r) => parseFuturesRow(r, step, now));
++        },
++      },
++    });
++  }
++}
++
++/**
++ * Parse a Gate.io USDT perpetual candlestick object:
++ * `{ t, o, h, l, c, v, sum }`.
++ */
++export function parseFuturesRow(row: unknown, step: number, now: number): Candle {
++  if (!isRecord(row)) throw new ProviderError(`${ID}: unexpected candle row`, { provider: ID });
++  const time = num(row.t, 'time', ID) * 1000;
++  return {
++    time,
++    open: num(row.o, 'open', ID),
++    high: num(row.h, 'high', ID),
++    low: num(row.l, 'low', ID),
++    close: num(row.c, 'close', ID),
++    volume: row.sum !== undefined ? num(row.sum, 'volume', ID) : num(row.v ?? 0, 'volume', ID),
++    closed: time + step <= now,
++  };
++}
+diff --git a/src/gateio/provider.ts b/src/gateio/provider.ts
+new file mode 100644
+index 0000000..49918da
+--- /dev/null
++++ b/src/gateio/provider.ts
+@@ -0,0 +1,272 @@
++import { systemClock, type Clock } from '../core/clock.js';
++import { NotSupportedError, ProviderError } from '../core/errors.js';
++import { HttpClient } from '../core/http.js';
++import { instrument as toInstrument, type InstrumentLike } from '../core/instrument.js';
++import type { CandleQuery, Provider, ProviderCapabilities, RequestOptions } from '../core/provider.js';
++import { RateLimiter } from '../core/rate-limiter.js';
++import { createReconnectingStream, type StreamOptions, type TickStream, type WebSocketConstructor } from '../core/stream.js';
++import { parseTimeframe, type Timeframe } from '../core/timeframe.js';
++import type { Candle, Quote, Trade } from '../core/types.js';
++import { isRecord, num } from '../core/util.js';
++import type { ProviderOptions } from '../providers/options.js';
++import { collectCandles, normalizeCandles, resolveQuery } from '../providers/paging.js';
++import { GATEIO_BASE_URL } from './client.js';
++
++const ID = 'gateio';
++
++/** TickWire timeframe -> Gate.io v4 spot candlestick interval. */
++const INTERVAL: Record<string, string> = {
++  '1m': '1m',
++  '5m': '5m',
++  '15m': '15m',
++  '30m': '30m',
++  '1h': '1h',
++  '4h': '4h',
++  '8h': '8h',
++  '1d': '1d',
++  '1w': '7d',
++  '1M': '30d',
++};
++
++const STEP_MS: Record<string, number> = {
++  '1m': 60_000,
++  '5m': 300_000,
++  '15m': 900_000,
++  '30m': 1_800_000,
++  '1h': 3_600_000,
++  '4h': 14_400_000,
++  '8h': 28_800_000,
++  '1d': 86_400_000,
++  '1w': 7 * 86_400_000,
++  '1M': 30 * 86_400_000,
++};
++
++export const GATEIO_TIMEFRAMES = Object.keys(INTERVAL) as Timeframe[];
++
++/** Gate.io rejects candlestick [from, to] ranges wider than 1000 points, and queries older than 10 000 bars. */
++const PAGE = 950;
++const MAX_HISTORY = 9950;
++
++/**
++ * Gate.io Spot v4 market data (REST + WebSocket feed), no API key needed for public market data.
++ */
++export class GateioProvider implements Provider {
++  readonly id = ID;
++  readonly capabilities: ProviderCapabilities = {
++    candleTimeframes: GATEIO_TIMEFRAMES,
++    streamTimeframes: GATEIO_TIMEFRAMES.filter((t) => t !== '1M'),
++    candlesFromTrades: false,
++  };
++
++  private readonly http: HttpClient;
++  private readonly clock: Clock;
++  private readonly wsUrl: string;
++  private readonly WebSocket: WebSocketConstructor | undefined;
++
++  constructor(options: ProviderOptions = {}) {
++    this.clock = options.clock ?? systemClock;
++    this.wsUrl = options.wsUrl ?? 'wss://api.gateio.ws/ws/v4/';
++    this.WebSocket = options.WebSocket;
++    this.http = new HttpClient({
++      provider: ID,
++      baseUrl: options.baseUrl ?? GATEIO_BASE_URL,
++      limiter: new RateLimiter(options.rateLimit ?? { capacity: 30, refillPerSecond: 25 }, this.clock),
++      clock: this.clock,
++      ...(options.fetch ? { fetch: options.fetch } : {}),
++      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
++      ...(options.retries !== undefined ? { retries: options.retries } : {}),
++      mapError: (status, body) => {
++        if (status !== 429 && isRecord(body) && typeof body.message === 'string') {
++          return new ProviderError(`gateio: ${body.message}`, { provider: ID, status });
++        }
++        return undefined;
++      },
++    });
++  }
++
++  nativeSymbol(input: InstrumentLike): string {
++    const inst = toInstrument(input);
++    if (inst.native) return inst.native;
++    if (inst.assetClass !== 'crypto') throw new NotSupportedError(`gateio: only crypto pairs are available (got ${inst.symbol})`, { provider: ID });
++    return `${inst.base}_${inst.quote}`;
++  }
++
++  async getCandles(input: InstrumentLike, timeframe: Timeframe, query: CandleQuery = {}): Promise<Candle[]> {
++    const pair = this.nativeSymbol(input);
++    const interval = INTERVAL[timeframe];
++    const step = STEP_MS[timeframe];
++    if (interval === undefined || step === undefined) {
++      throw new NotSupportedError(`gateio: timeframe ${timeframe} is not supported (use ${GATEIO_TIMEFRAMES.join(', ')})`, { provider: ID });
++    }
++    const q = resolveQuery(query, this.clock.now());
++    const minFrom = this.clock.now() - MAX_HISTORY * step;
++    const bounded = q.from !== undefined ? { ...q, from: Math.max(q.from, minFrom) } : q;
++    if (bounded.from !== undefined && bounded.from > bounded.to) return [];
++
++    const fetchWindow = async (startMs: number, endMs: number, signal?: AbortSignal): Promise<Candle[]> => {
++      const fromSec = Math.floor(startMs / 1000);
++      const toSec = Math.floor(endMs / 1000);
++      const rows = await this.http.get<unknown>(
++        '/api/v4/spot/candlesticks',
++        { currency_pair: pair, interval, from: fromSec, to: toSec },
++        signal ? { signal } : {},
++      );
++      if (!Array.isArray(rows)) throw new ProviderError('gateio: unexpected candles payload', { provider: ID });
++      const now = this.clock.now();
++      return normalizeCandles(rows.map((row) => parseRow(row, step, now)));
++    };
++
++    const floor = (t: number) => Math.floor(t / step) * step;
++    const candles = await collectCandles(
++      {
++        pageSize: PAGE,
++        forward: async (from, to, n, signal) => {
++          for (let start = Math.ceil(from / 1000) * 1000; start <= to; start += n * step) {
++            const end = Math.min(to, start + n * step - 1000);
++            const page = await fetchWindow(start, end, signal);
++            if (page.length > 0) return page;
++          }
++          return [];
++        },
++        backward: async (to, n, signal) => {
++          const end = floor(to);
++          return (await fetchWindow(end - (n - 1) * step, end, signal)).slice(-n);
++        },
++      },
++      bounded,
++      query.signal,
++    );
++    return normalizeCandles(candles);
++  }
++
++  async getQuote(input: InstrumentLike, options: RequestOptions = {}): Promise<Quote> {
++    const inst = toInstrument(input);
++    const pair = this.nativeSymbol(inst);
++    const [book, tickers] = await Promise.all([
++      this.http.get<unknown>('/api/v4/spot/order_book', { currency_pair: pair, limit: 1 }, options),
++      this.http.get<unknown>('/api/v4/spot/tickers', { currency_pair: pair }, options),
++    ]);
++    if (!isRecord(book) || !Array.isArray(book.bids) || !Array.isArray(book.asks)) {
++      throw new ProviderError('gateio: unexpected order_book payload', { provider: ID });
++    }
++    const bid = book.bids[0] as unknown[] | undefined;
++    const ask = book.asks[0] as unknown[] | undefined;
++    if (!Array.isArray(bid) || !Array.isArray(ask)) throw new ProviderError('gateio: empty order book', { provider: ID });
++    const ticker = Array.isArray(tickers) && isRecord(tickers[0]) ? tickers[0] : undefined;
++    const time = typeof book.update === 'number' ? book.update : this.clock.now();
++    return {
++      instrument: inst,
++      time,
++      bid: num(bid[0], 'bid', ID),
++      bidSize: num(bid[1], 'bid size', ID),
++      ask: num(ask[0], 'ask', ID),
++      askSize: num(ask[1], 'ask size', ID),
++      ...(ticker && ticker.last !== undefined ? { last: num(ticker.last, 'last', ID) } : {}),
++    };
++  }
++
++  streamTrades(input: InstrumentLike, options: StreamOptions = {}): TickStream<Trade> {
++    const inst = toInstrument(input);
++    const pair = this.nativeSymbol(inst);
++    return createReconnectingStream<Trade>({
++      ...options,
++      provider: ID,
++      url: this.wsUrl,
++      clock: this.clock,
++      ...(this.WebSocket ? { WebSocket: this.WebSocket } : {}),
++      session: {
++        onOpen: (send) =>
++          send({
++            time: Math.floor(this.clock.now() / 1000),
++            channel: 'spot.trades',
++            event: 'subscribe',
++            payload: [pair],
++          }),
++        onMessage: (msg) => {
++          if (!isRecord(msg)) return [];
++          if (msg.error !== undefined && msg.error !== null) {
++            throw new ProviderError(`gateio: ${JSON.stringify(msg.error)}`, { provider: ID });
++          }
++          if (msg.channel !== 'spot.trades' || msg.event !== 'update' || !isRecord(msg.result)) return [];
++          const r = msg.result;
++          const time = r.create_time_ms !== undefined ? Number(r.create_time_ms) : Number(r.create_time) * 1000;
++          return [
++            {
++              instrument: inst,
++              id: String(r.id ?? ''),
++              time: Number.isFinite(time) ? time : this.clock.now(),
++              price: num(r.price, 'price', ID),
++              size: num(r.amount, 'amount', ID),
++              ...(r.side === 'buy' || r.side === 'sell' ? { side: r.side } : {}),
++            },
++          ];
++        },
++      },
++    });
++  }
++
++  streamCandles(input: InstrumentLike, timeframe: Timeframe, options: StreamOptions = {}): TickStream<Candle> {
++    const interval = INTERVAL[timeframe];
++    const step = STEP_MS[timeframe];
++    if (interval === undefined || step === undefined || !this.capabilities.streamTimeframes.includes(timeframe)) {
++      parseTimeframe(timeframe);
++      throw new NotSupportedError(`gateio: stream timeframe ${timeframe} is not supported`, { provider: ID });
++    }
++    const pair = this.nativeSymbol(input);
++    return createReconnectingStream<Candle>({
++      ...options,
++      provider: ID,
++      url: this.wsUrl,
++      clock: this.clock,
++      ...(this.WebSocket ? { WebSocket: this.WebSocket } : {}),
++      session: {
++        onOpen: (send) =>
++          send({
++            time: Math.floor(this.clock.now() / 1000),
++            channel: 'spot.candlesticks',
++            event: 'subscribe',
++            payload: [interval, pair],
++          }),
++        onMessage: (msg) => {
++          if (!isRecord(msg)) return [];
++          if (msg.error !== undefined && msg.error !== null) {
++            throw new ProviderError(`gateio: ${JSON.stringify(msg.error)}`, { provider: ID });
++          }
++          if (msg.channel !== 'spot.candlesticks' || msg.event !== 'update' || !isRecord(msg.result)) return [];
++          const r = msg.result;
++          const time = num(r.t, 'time', ID) * 1000;
++          return [
++            {
++              time,
++              open: num(r.o, 'open', ID),
++              high: num(r.h, 'high', ID),
++              low: num(r.l, 'low', ID),
++              close: num(r.c, 'close', ID),
++              volume: num(r.v, 'volume', ID),
++              closed: r.w === true || r.w === 'true' || time + step <= this.clock.now(),
++            },
++          ];
++        },
++      },
++    });
++  }
++}
++
++/**
++ * Parse a Gate.io v4 candlestick row:
++ * `[unixSec, quoteVolume, close, high, low, open, baseVolume, windowClosed]`.
++ */
++export function parseRow(row: unknown, step: number, now: number): Candle {
++  if (!Array.isArray(row) || row.length < 7) throw new ProviderError('gateio: unexpected candle row', { provider: ID });
++  const time = num(row[0], 'time', ID) * 1000;
++  const closed = row[7] !== undefined ? row[7] === true || row[7] === 'true' : time + step <= now;
++  return {
++    time,
++    close: num(row[2], 'close', ID),
++    high: num(row[3], 'high', ID),
++    low: num(row[4], 'low', ID),
++    open: num(row[5], 'open', ID),
++    volume: num(row[6], 'volume', ID),
++    closed,
++  };
++}
+diff --git a/src/history/sign.ts b/src/history/sign.ts
+index 7ee4e74..62639c1 100644
+--- a/src/history/sign.ts
++++ b/src/history/sign.ts
+@@ -22,6 +22,10 @@ export async function sha256(data: string | Bytes): Promise<Bytes> {
+   return new Uint8Array(await subtle().digest('SHA-256', bytes(data)));
+ }
+ 
++export async function sha512(data: string | Bytes): Promise<Bytes> {
++  return new Uint8Array(await subtle().digest('SHA-512', bytes(data)));
++}
++
+ export function concat(a: Bytes, b: Bytes): Bytes {
+   const out = new Uint8Array(a.length + b.length);
+   out.set(a);
+diff --git a/src/index.ts b/src/index.ts
+index ca1355c..72d1414 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -220,3 +220,20 @@ export {
+ } from './oanda/provider.js';
+ export { OandaPracticeBroker, oandaAccount, oandaOrder, oandaOrderBody, oandaPlaced, oandaPositions, type OandaBrokerOptions } from './oanda/broker.js';
+ export { oandaFill, oandaFills, oandaInstrumentOf, type OandaFillsOptions } from './oanda/history.js';
++
++// Gate.io Spot & Perpetual Futures v4: market data, top volume discovery, and account/permission inspection.
++export {
++  GateioClient,
++  GATEIO_BASE_URL,
++  GATEIO_NON_CRYPTO_FUTURES,
++  GATEIO_STABLECOINS,
++  gateioSignature,
++  maskApiKey,
++  type GateioAccountOverview,
++  type GateioClientOptions,
++  type GateioFuturesTicker,
++  type GateioPermissionScope,
++  type GateioTopTicker,
++} from './gateio/client.js';
++export { GateioProvider, GATEIO_TIMEFRAMES } from './gateio/provider.js';
++export { GateioFuturesProvider, GATEIO_FUTURES_TIMEFRAMES } from './gateio/futures.js';
+diff --git a/src/providers/create.ts b/src/providers/create.ts
+index 6db057e..8983a94 100644
+--- a/src/providers/create.ts
++++ b/src/providers/create.ts
+@@ -8,8 +8,10 @@ import { KrakenProvider } from './kraken.js';
+ import { IbkrProvider } from '../ibkr/provider.js';
+ import { JupiterProvider } from '../solana/jupiter.js';
+ import { OandaProvider } from '../oanda/provider.js';
++import { GateioProvider } from '../gateio/provider.js';
++import { GateioFuturesProvider } from '../gateio/futures.js';
+ 
+-export const PROVIDER_IDS = ['binance', 'coinbase', 'kraken', 'alpaca', 'ibkr', 'jupiter', 'oanda'] as const;
++export const PROVIDER_IDS = ['binance', 'coinbase', 'kraken', 'alpaca', 'ibkr', 'jupiter', 'oanda', 'gateio', 'gateio-futures'] as const;
+ export type ProviderId = (typeof PROVIDER_IDS)[number];
+ 
+ /** `true` for a built-in id or one added with `registerProvider`. */
+@@ -39,6 +41,10 @@ export function createProvider(id: string, options: AlpacaOptions = {}): Provide
+       return new JupiterProvider({ ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.clock ? { clock: options.clock } : {}) });
+     case 'oanda':
+       return new OandaProvider({ ...(options.fetch ? { fetch: options.fetch } : {}), ...(options.clock ? { clock: options.clock } : {}) });
++    case 'gateio':
++      return new GateioProvider(options);
++    case 'gateio-futures':
++      return new GateioFuturesProvider(options);
+     default: {
+       const factory = registeredFactory(id);
+       if (factory) return factory(options as Record<string, unknown>);
+diff --git a/src/series/load.ts b/src/series/load.ts
+index 932d4f2..0bb958c 100644
+--- a/src/series/load.ts
++++ b/src/series/load.ts
+@@ -69,7 +69,7 @@ function cachedRange(options: LoadCandlesOptions, symbol: string, r: { from: num
+   const store = options.store!;
+   const key: SeriesKey = { provider: provider.id, symbol, timeframe };
+   return withLock(`${provider.id}\u0000${symbol}\u0000${timeframe}`, async () => {
+-    const stored = await store.read(key);
++    const stored = store.readRange ? await store.readRange(key, r.from, r.closedTo) : await store.read(key);
+     const fetched: Candle[] = [];
+     const covered: [number, number][] = [];
+     for (const [a, b] of missingRanges(stored.covered, r.from, r.closedTo)) {
+diff --git a/src/series/store.ts b/src/series/store.ts
+index 5aa4d7b..0458591 100644
+--- a/src/series/store.ts
++++ b/src/series/store.ts
+@@ -18,6 +18,7 @@ export interface StoredSeries {
+ 
+ /** Where closed candles are kept between runs. */
+ export interface CandleStore {
++  readRange?(key: SeriesKey, from: number, to: number): Promise<StoredSeries> | StoredSeries;
+   read(key: SeriesKey): Promise<StoredSeries>;
+   /** Add closed candles and mark `covered` as fetched. */
+   append(key: SeriesKey, candles: readonly Candle[], covered: readonly [number, number][]): Promise<void>;
+diff --git a/src/trade/guard.ts b/src/trade/guard.ts
+index 7f8e03c..afad604 100644
+--- a/src/trade/guard.ts
++++ b/src/trade/guard.ts
+@@ -74,6 +74,7 @@ export interface GuardEvent {
+ }
+ 
+ export interface GuardOptions extends GuardLimits {
++  stateStore?: Pick<GuardState, 'day' | 'setDay' | 'killed' | 'setKilled' | 'journal'>;
+   /** Check everything (and validate on the broker when it can), send nothing. */
+   dryRun?: boolean;
+   /** Called before each order; return false to refuse it. Ask the trader here. */
+@@ -278,6 +279,7 @@ export function guard(broker: Broker, options: GuardOptions): GuardedBroker {
+   const limits: GuardLimits = { ...options, instruments: allowed.map((i) => i.symbol) };
+   let statePromise: Promise<GuardState> | undefined;
+   const state = () =>
++    options.stateStore ??
+     (statePromise ??= (async () => new GuardState(options.stateDir === false ? undefined : (options.stateDir ?? (await defaultStateDir()))))());
+ 
+   const emit = async (event: Omit<GuardEvent, 'time' | 'broker'>) => {
+diff --git a/tests/backtest.test.ts b/tests/backtest.test.ts
+index 97fdb88..54cf4d3 100644
+--- a/tests/backtest.test.ts
++++ b/tests/backtest.test.ts
+@@ -211,6 +211,73 @@ describe('backtest', () => {
+     expect(() => backtest({ candles: [{ ...candles[0]!, close: NaN }], strategy: () => {} })).toThrow(/invalid candle/);
+     expect(() => backtest({ candles, strategy: (ctx) => ctx.buy(-1) })).toThrow(InvalidArgumentError);
+   });
++
++  it('supports bidirectional shorting, covering, and reversal when allowShort is true', () => {
++    const candles = series([
++      [100, 100],
++      [100, 90],
++      [80, 80],
++      [80, 95],
++      [100, 100],
++    ]);
++    const result = backtest({
++      candles,
++      initialCash: 1000,
++      feeRate: 0,
++      slippage: 0,
++      allowShort: true,
++      strategy: (ctx) => {
++        if (ctx.index === 0) ctx.short();
++        if (ctx.index === 1) {
++          ctx.cover();
++          ctx.buy();
++        }
++        if (ctx.index === 3) ctx.close();
++      },
++    });
++    expect(result.trades).toHaveLength(2);
++    expect(result.trades[0]).toMatchObject({ side: 'short', entryPrice: 100, exitPrice: 80, pnl: 200 });
++    expect(result.trades[1]).toMatchObject({ side: 'long', entryPrice: 80, exitPrice: 100, pnl: 300 });
++    expect(result.metrics.finalEquity).toBeCloseTo(1500, 9);
++    expect(result.metrics.winRate).toBe(1);
++  });
++
++  it('settles an opening gap before a pending short close', () => {
++    const result = backtest({
++      candles: series([[100, 100], [100, 100], [250, 250]]),
++      initialCash: 100, feeRate: 0, slippage: 0, allowShort: true,
++      strategy(ctx) {
++        if (ctx.index === 0) ctx.short();
++        if (ctx.index === 1) ctx.close();
++      },
++    });
++    expect(result.metrics.finalEquity).toBe(0);
++    expect(result.trades).toHaveLength(1);
++    expect(result.trades[0]).toMatchObject({ exitPrice: 200, pnl: -100 });
++  });
++
++  it('rejects short() unless allowShort is enabled and liquidates 1x short on 100% spike', () => {
++    const candles = series([
++      [100, 100],
++      [100, 110],
++      [120, 210],
++      [210, 210],
++    ]);
++    expect(() => backtest({ candles, strategy: (ctx) => ctx.index === 0 && ctx.short() })).toThrow(InvalidArgumentError);
++    const liq = backtest({
++      candles,
++      initialCash: 1000,
++      feeRate: 0,
++      slippage: 0,
++      allowShort: true,
++      strategy: (ctx) => {
++        if (ctx.index === 0) ctx.short();
++      },
++    });
++    expect(liq.metrics.finalEquity).toBe(0);
++    expect(liq.trades).toHaveLength(1);
++    expect(liq.trades[0]!.side).toBe('short');
++  });
+ });
+ 
+ describe('metrics', () => {
+diff --git a/tests/providers/gateio.test.ts b/tests/providers/gateio.test.ts
+new file mode 100644
+index 0000000..dc413db
+--- /dev/null
++++ b/tests/providers/gateio.test.ts
+@@ -0,0 +1,213 @@
++import crypto from 'node:crypto';
++import { beforeEach, describe, expect, it } from 'vitest';
++import {
++  GateioClient,
++  GateioFuturesProvider,
++  GateioProvider,
++  NotSupportedError,
++  gateioSignature,
++  maskApiKey,
++} from '../../src/index.js';
++import { FakeSocket, instantClock, mockFetch } from '../helpers.js';
++
++const HOUR = 3_600_000;
++const BASE_MS = Date.UTC(2026, 10, 1);
++
++beforeEach(() => FakeSocket.reset());
++
++it.each([GateioProvider, GateioFuturesProvider])('returns the next candle for an unaligned one-bar request', async (Provider) => {
++  const t = (BASE_MS + HOUR) / 1000;
++  const row = Provider === GateioProvider ? [t, 1, 1, 1, 1, 1, 1, true] : { t, o: 1, h: 1, l: 1, c: 1, v: 1 };
++  const { fetch, calls } = mockFetch([{ match: 'candlesticks', body: [row] }]);
++  const provider = new Provider({ fetch, clock: instantClock(BASE_MS + 2 * HOUR) });
++  const bars = await provider.getCandles('BTC/USDT', '1h', { from: BASE_MS + 1, limit: 1 });
++  const query = new URL(calls[0]!.url).searchParams;
++  expect(Number(query.get('from'))).toBeGreaterThan(BASE_MS / 1000);
++  expect(Number(query.get('to'))).toBeGreaterThanOrEqual(t);
++  expect(bars.map(bar => bar.time)).toEqual([t * 1000]);
++});
++
++describe('gateioSignature & maskApiKey', () => {
++  it('computes Gate.io API v4 HMAC-SHA512 signature matching Node crypto', async () => {
++    const secret = 'test-secret-key';
++    const ts = '1765112400';
++    const method = 'GET';
++    const path = '/api/v4/spot/fee';
++    const query = 'currency_pair=BTC_USDT';
++    const actual = await gateioSignature({ method, path, query, timestampSec: ts, secret });
++
++    const bodyHash = crypto.createHash('sha512').update('').digest('hex');
++    const expected = crypto
++      .createHmac('sha512', secret)
++      .update([method, path, query, bodyHash, ts].join('\n'))
++      .digest('hex');
++
++    expect(actual).toBe(expected);
++    expect(maskApiKey('demo-key-for-unit-tests-0000')).toBe('demo****0000');
++  });
++});
++
++describe('GateioProvider', () => {
++  it('maps crypto symbols and rejects non-crypto or unsupported timeframes', async () => {
++    const { fetch } = mockFetch([]);
++    const p = new GateioProvider({ fetch, clock: instantClock(BASE_MS) });
++    expect(p.nativeSymbol('btc/usdt')).toBe('BTC_USDT');
++    expect(() => p.nativeSymbol('AAPL')).toThrow(NotSupportedError);
++    await expect(p.getCandles('BTC/USDT', '7h' as never)).rejects.toBeInstanceOf(NotSupportedError);
++  });
++
++  it('parses Gate.io 8-field candlestick rows and pages across >950 candles', async () => {
++    const total = 1005;
++    const makeRow = (idx: number) => {
++      const sec = Math.floor((BASE_MS + idx * HOUR) / 1000);
++      const open = 40_000 + idx;
++      const close = open + 10;
++      const high = close + 25;
++      const low = open - 15;
++      return [String(sec), String(close * 2), String(close), String(high), String(low), String(open), '2.5', 'true'];
++    };
++    const page1 = Array.from({ length: 950 }, (_, i) => makeRow(i));
++    const page2 = Array.from({ length: total - 950 }, (_, i) => makeRow(950 + i));
++
++    const { fetch, calls } = mockFetch([
++      { match: '/api/v4/spot/candlesticks', body: page1 },
++      { match: '/api/v4/spot/candlesticks', body: page2 },
++    ]);
++    const p = new GateioProvider({ fetch, clock: instantClock(BASE_MS + total * HOUR + HOUR) });
++    const candles = await p.getCandles('BTC/USDT', '1h', {
++      from: BASE_MS,
++      to: BASE_MS + (total - 1) * HOUR,
++    });
++
++    expect(calls).toHaveLength(2);
++    expect(candles).toHaveLength(total);
++    expect(candles[0]).toEqual({
++      time: BASE_MS,
++      open: 40_000,
++      high: 40_035,
++      low: 39_985,
++      close: 40_010,
++      volume: 2.5,
++      closed: true,
++    });
++    expect(candles[total - 1]!.open).toBe(40_000 + total - 1);
++  });
++
++  it('builds a quote from order book and ticker', async () => {
++    const { fetch } = mockFetch([
++      { match: '/api/v4/spot/order_book', body: { update: BASE_MS, bids: [['46590.1', '0.5']], asks: [['46591.2', '0.3']] } },
++      { match: '/api/v4/spot/tickers', body: [{ currency_pair: 'BTC_USDT', last: '46590.8' }] },
++    ]);
++    const p = new GateioProvider({ fetch, clock: instantClock(BASE_MS) });
++    const q = await p.getQuote('BTC/USDT');
++    expect(q).toMatchObject({ bid: 46590.1, bidSize: 0.5, ask: 46591.2, askSize: 0.3, last: 46590.8, time: BASE_MS });
++  });
++});
++
++describe('GateioClient', () => {
++  it('ranks top USDT spot pairs while filtering ETFs and optional stablecoins', async () => {
++    const tickers = [
++      { currency_pair: 'BTC_USDT', last: '46000', change_percentage: '1.5', base_volume: '1000', quote_volume: '500000000', high_24h: '47000', low_24h: '45000' },
++      { currency_pair: 'BTC3L_USDT', last: '2.1', change_percentage: '4.5', base_volume: '100', quote_volume: '900000000', etf_net_value: '2.09' },
++      { currency_pair: 'USDC_USDT', last: '1.0002', change_percentage: '0.01', base_volume: '60000000', quote_volume: '60000000' },
++      { currency_pair: 'ETH_USDT', last: '1450', change_percentage: '-0.8', base_volume: '30000', quote_volume: '40000000' },
++      { currency_pair: 'SOL_BTC', last: '0.0013', change_percentage: '0.2', base_volume: '1000', quote_volume: '999999999' },
++    ];
++    const { fetch } = mockFetch([
++      { match: '/api/v4/spot/tickers', body: tickers },
++      { match: '/api/v4/spot/tickers', body: tickers },
++    ]);
++    const client = new GateioClient({ fetch, clock: instantClock(BASE_MS) });
++
++    const ex = await client.topSpotTickers({ limit: 10, excludeStablecoins: true });
++    expect(ex.tickers.map((t) => t.symbol)).toEqual(['BTC/USDT', 'ETH/USDT']);
++    expect(ex.excludedStablecoins).toEqual(['USDC/USDT']);
++
++    const inc = await client.topSpotTickers({ limit: 10, excludeStablecoins: false });
++    expect(inc.tickers.map((t) => t.symbol)).toEqual(['BTC/USDT', 'USDC/USDT', 'ETH/USDT']);
++  });
++
++  it('probes read-only account permissions gracefully when some scopes return 403', async () => {
++    const { fetch, calls } = mockFetch([
++      { match: '/api/v4/spot/fee', body: { user_id: 12345678, taker_fee: '0.001', maker_fee: '0.001', gt_discount: false } },
++      { match: '/api/v4/spot/accounts', body: [{ currency: 'USDT', available: '0.5', locked: '0' }, { currency: 'ZERO', available: '0', locked: '0' }] },
++      { match: '/api/v4/spot/open_orders', body: [] },
++      { match: '/api/v4/spot/my_trades', body: [] },
++      { match: '/api/v4/futures/usdt/accounts', body: { available: '12.5', total: '12.5', unrealised_pnl: '0', history: { pnl: '-10', dnw: '22.5' } } },
++      { match: '/api/v4/wallet/total_balance', status: 403, body: { label: 'FORBIDDEN', message: 'Request API key does not have wallet permission' } },
++      { match: '/api/v4/account/detail', status: 403, body: { label: 'FORBIDDEN', message: 'Request API key does not have account permission' } },
++    ]);
++
++    const client = new GateioClient({
++      apiKey: 'demo-key-for-unit-tests-0000',
++      apiSecret: 'unit-test-secret',
++      fetch,
++      clock: instantClock(BASE_MS),
++    });
++
++    const overview = await client.inspectAccount();
++    expect(overview.userId).toBe(12345678);
++    expect(overview.maskedKey).toBe('demo****0000');
++    expect(overview.feeTier).toEqual({ takerFee: 0.001, makerFee: 0.001, gtDiscount: false });
++    expect(overview.spotBalances).toEqual([{ currency: 'USDT', available: 0.5, locked: 0 }]);
++    expect(overview.futuresUsdt).toEqual({ available: 12.5, total: 12.5, unrealizedPnl: 0, historyPnl: -10, historyDnw: 22.5 });
++    expect(overview.permissions.find((p) => p.scope === 'spot/fee')?.granted).toBe(true);
++    expect(overview.permissions.find((p) => p.scope === 'wallet/total_balance')?.granted).toBe(false);
++    expect(calls[0]!.headers.key).toBe('demo-key-for-unit-tests-0000');
++    expect(calls[0]!.headers.sign).toMatch(/^[0-9a-f]{128}$/);
++  });
++
++  it('ranks top USDT perpetual futures contracts and excludes non-crypto tickers', async () => {
++    const tickers = [
++      { contract: 'BTC_USDT', last: '46500', mark_price: '46510', change_percentage: '1.2', volume_24h_settle: '4000000000', funding_rate: '0.0001' },
++      { contract: 'XAU_USDT', last: '3760', mark_price: '3760', change_percentage: '0.1', volume_24h_settle: '5000000000', funding_rate: '0.0001' },
++      { contract: 'ETH_USDT', last: '1450', mark_price: '1451', change_percentage: '2.1', volume_24h_settle: '3000000000', funding_rate: '0.0001' },
++    ];
++    const contracts = [
++      { name: 'BTC_USDT', taker_fee_rate: '0.00075', maker_fee_rate: '-0.0001' },
++      { name: 'ETH_USDT', taker_fee_rate: '0.00075', maker_fee_rate: '-0.0001' },
++    ];
++    const { fetch } = mockFetch([
++      { match: '/api/v4/futures/usdt/tickers', body: tickers },
++      { match: '/api/v4/futures/usdt/contracts', body: contracts },
++    ]);
++    const client = new GateioClient({ fetch, clock: instantClock(BASE_MS) });
++    const top = await client.topFuturesTickers({ limit: 5 });
++    expect(top.map((t) => t.symbol)).toEqual(['BTC/USDT', 'ETH/USDT']);
++    expect(top[0]!.takerFeeRate).toBe(0.00075);
++  });
++});
++
++describe('GateioFuturesProvider', () => {
++  it('parses perpetual candlestick objects and clamps lookback within 9950 bars', async () => {
++    const row = (idx: number) => ({
++      t: Math.floor((BASE_MS + idx * HOUR) / 1000),
++      o: String(45000 + idx),
++      h: String(45020 + idx),
++      l: String(44980 + idx),
++      c: String(45010 + idx),
++      v: 1000,
++      sum: '123456.78',
++    });
++    const { fetch, calls } = mockFetch([
++      { match: '/api/v4/futures/usdt/candlesticks', body: [row(0), row(1)] },
++    ]);
++    const now = BASE_MS + 1000 * HOUR;
++    const p = new GateioFuturesProvider({ fetch, clock: instantClock(now) });
++    const candles = await p.getCandles('BTC/USDT', '1h', {
++      from: now - 20_000 * HOUR,
++      to: BASE_MS + HOUR,
++    });
++    expect(calls).toHaveLength(1);
++    expect(candles).toHaveLength(2);
++    expect(candles[0]).toEqual({
++      time: BASE_MS,
++      open: 45000,
++      high: 45020,
++      low: 44980,
++      close: 45010,
++      volume: 123456.78,
++      closed: true,
++    });
++  });
++});
+diff --git a/src/series/sqlite.ts b/src/series/sqlite.ts
+new file mode 100644
+index 0000000..b819bd0
+--- /dev/null
++++ b/src/series/sqlite.ts
+@@ -0,0 +1,85 @@
++import { DatabaseSync } from 'node:sqlite';
++import { mkdirSync } from 'node:fs';
++import { dirname } from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { mergeRanges, type SeriesKey, type StoredSeries, type CandleStore } from './store.js';
++import type { Candle } from '../core/types.js';
++
++export const defaultPath = fileURLToPath(new URL('../../../data/trade-live.sqlite', import.meta.url));
++const series = 'provider=? AND symbol=? AND timeframe=?';
++const keyArgs = (k: SeriesKey) => [k.provider, k.symbol, k.timeframe];
++
++export class SQLiteStore implements CandleStore {
++  readonly db: DatabaseSync;
++  private readonly insert;
++  private readonly upsert;
++  constructor(path = process.env.TRADE_LIVE_DB || defaultPath) {
++    mkdirSync(dirname(path), { recursive: true });
++    this.db = new DatabaseSync(path);
++    this.db.exec(`PRAGMA busy_timeout=15000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
++      CREATE TABLE IF NOT EXISTS candles(
++        provider TEXT NOT NULL,symbol TEXT NOT NULL,timeframe TEXT NOT NULL,time INTEGER NOT NULL,
++        open REAL NOT NULL,high REAL NOT NULL,low REAL NOT NULL,close REAL NOT NULL,volume REAL NOT NULL,
++        PRIMARY KEY(provider,symbol,timeframe,time)) WITHOUT ROWID;
++      CREATE TABLE IF NOT EXISTS coverage(
++        provider TEXT NOT NULL,symbol TEXT NOT NULL,timeframe TEXT NOT NULL,
++        start INTEGER NOT NULL,end INTEGER NOT NULL CHECK(end>=start),
++        PRIMARY KEY(provider,symbol,timeframe,start)) WITHOUT ROWID;
++    `);
++    this.upsert = this.db.prepare(`INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)`);
++    this.insert = this.db.prepare('INSERT OR IGNORE INTO candles VALUES(?,?,?,?,?,?,?,?,?)');
++  }
++
++  transaction<T>(fn: () => T, begin = 'BEGIN IMMEDIATE') {
++    this.db.exec(begin);
++    try {
++      const result = fn();
++      this.db.exec('COMMIT');
++      return result;
++    } catch (err) {
++      this.db.exec('ROLLBACK');
++      throw err;
++    }
++  }
++
++  async read(key: SeriesKey) { return this.readRange(key, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER); }
++
++  readRange(key: SeriesKey, from: number, to: number): StoredSeries {
++    const args = keyArgs(key);
++    return this.transaction(() => ({
++      candles: this.db.prepare(`SELECT time,open,high,low,close,volume FROM candles
++        WHERE ${series} AND time BETWEEN ? AND ? ORDER BY time`).all(...args, from, to)
++        .map(c => ({ ...c, closed: true } as Candle)),
++      covered: this.db.prepare(`SELECT start,end FROM coverage WHERE ${series}
++        AND end>=? AND start<=? ORDER BY start`).all(...args, from, to).map(r => [Number(r.start), Number(r.end)] as [number, number]),
++    }), 'BEGIN');
++  }
++
++  async append(key: SeriesKey, candles: readonly Candle[], covered: readonly [number, number][]) {
++    this.transaction(() => this.writeSeries(key,candles,covered));
++  }
++
++  writeSeries(key: SeriesKey, candles: Iterable<Candle>, covered: readonly [number, number][], importing = false) {
++    const args = keyArgs(key);
++    const statement = importing ? this.insert : this.upsert;
++    for (const c of candles) if (c.closed) {
++      statement.run(...args,c.time,c.open,c.high,c.low,c.close,c.volume);
++    }
++    if (covered.length) {
++      const previous = this.db.prepare(`SELECT start,end FROM coverage WHERE ${series}`).all(...args);
++      const merged = mergeRanges([...previous.map(r => [Number(r.start), Number(r.end)] as [number, number]), ...covered]);
++      this.db.prepare(`DELETE FROM coverage WHERE ${series}`).run(...args);
++      const add = this.db.prepare('INSERT INTO coverage VALUES(?,?,?,?,?)');
++      for (const [a,b] of merged) add.run(...args,a,b);
++    }
++  }
++
++  async clear(key?: SeriesKey) {
++    this.transaction(() => {
++      for (const table of ['candles','coverage']) {
++        this.db.prepare(`DELETE FROM ${table}${key ? ' WHERE '+series : ''}`).run(...(key ? keyArgs(key) : []));
++      }
++    });
++  }
++
++}

@@ -1,0 +1,19 @@
+{
+  "name": "trade-live-execution",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gate perpetual execution and restart reconciliation for trade-live",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "paper": "node worker.mjs",
+    "test": "node --test",
+    "test:gate-testnet": "node verify-testnet.mjs"
+  },
+  "dependencies": {
+    "ccxt": "4.5.96",
+    "undici": "7.30.2"
+  }
+}

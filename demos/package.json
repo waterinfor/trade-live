@@ -1,0 +1,7 @@
+{
+  "name": "trade-live-dashboard",
+  "private": true,
+  "dependencies": {
+    "klinecharts": "10.0.3"
+  }
+}

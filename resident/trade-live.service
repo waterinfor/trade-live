@@ -1,0 +1,28 @@
+[Unit]
+Description=Trade Live BTC and ZEC execution
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=trade
+Environment=HOME=/opt/trade-live
+Environment=PATH=/opt/trade-live/.runtime/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/opt/trade-live/gate-io
+ExecStart=/usr/bin/flock -n -F btc-live/worker.lock /usr/bin/flock -n -F zec-live/worker.lock /opt/trade-live/.runtime/bin/node /opt/trade-live/resident/live.mjs --resident
+Restart=always
+RestartSec=5
+WatchdogSec=120
+WatchdogSignal=SIGKILL
+NotifyAccess=all
+TimeoutStopSec=95
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/trade-live/gate-io/moni-trade/data /opt/trade-live/gate-io/live-review /opt/trade-live/gate-io/btc-live /opt/trade-live/gate-io/zec-live
+
+[Install]
+WantedBy=multi-user.target

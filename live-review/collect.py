@@ -162,6 +162,11 @@ def sync(coin, strategy):
     code = folder / "btc15-dual-5lots" if coin == "BTC" else folder
     files.extend(code / name for name in (coin.lower()+"-run.mjs", coin.lower()+"-dual.mjs", "ledger.mjs", "gate-remote.mjs"))
     files.append(BASE / "observe.mjs")
+    resident = HOME.parent / "resident"
+    if (resident / "live.mjs").is_file():
+        files = [p for p in files if p.name not in (coin.lower()+"-run.mjs", "observe.mjs")]
+        files.extend(resident / name for name in ("live.mjs", "schedule.mjs", "signal.mjs"))
+        files.append(HOME.parent / "live-review/observe.mjs")
     archive = {p.name: p.read_text() for p in files}
     version = hashlib.sha256(json.dumps(archive).encode()).hexdigest()
     path = BASE / (version + ".json")

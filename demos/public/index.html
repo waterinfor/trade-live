@@ -1137,7 +1137,12 @@
                       <label>结束日期 <input type="date" id="live-to"></label>
                     </div>
                     <p id="live-status" role="status"></p>
-                    <h3>实盘持仓</h3>
+                    <div class="strategy-tablist" id="live-view-tabs" role="tablist" aria-label="实盘账户视图">
+                      <button type="button" class="btn" role="tab" id="live-held-tab" aria-selected="true" aria-controls="live-view">实盘持仓</button>
+                      <button type="button" class="btn" role="tab" id="live-history-tab" aria-selected="false" aria-controls="live-view" tabindex="-1">线上实盘历史</button>
+                    </div>
+                    <div id="live-view" role="tabpanel" aria-labelledby="live-held-tab">
+                    <p id="live-history-note" hidden>含已平仓合约 · 默认最近 7 天，可按日期查询，单次最长 31 天。</p>
                     <div id="live-positions" class="dashboard-table"></div>
                     <div class="strategy-tablist" id="contract-tabs" role="tablist" aria-label="持仓合约"></div>
                     <section id="contract-panel" role="tabpanel" hidden>
@@ -1149,6 +1154,7 @@
                       </div>
                       <div id="live-body"></div>
                     </section>
+                    </div>
                   </section>
                   <details id="gate-account-details"><summary>Gate.io 账户读取详情</summary>
                     <div class="chart-box" id="gate-account-box">

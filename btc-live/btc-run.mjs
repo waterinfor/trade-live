@@ -15,11 +15,12 @@ const keys = JSON.parse(execFileSync("python3",[join(root,"live-review/gate_cred
   {encoding:"utf8",timeout:5000,stdio:["ignore","pipe","ignore"]}));
 const venue = new BtcDualGate("live",keys);
 const source = new DatabaseSync(join(root,"moni-trade/data/signals.sqlite"),{readOnly:true});
-let ledger;
+let ledger, feed;
 try {
-  await venue.loadMarkets();
-  const account = await venue.accountId();
   const reviewHooks = await import(join(root,"live-review/observe.mjs")).catch(() => null);
+  if (mode === "--execute") feed = reviewHooks?.startBook?.(symbol);
+  // The dual account endpoint takes only settle, independent of market metadata.
+  const [, account] = await Promise.all([venue.loadMarkets(), venue.accountId()]);
   const statement = source.prepare("SELECT bar_time,position_btc FROM btc15_decisions ORDER BY bar_time DESC LIMIT 1");
   const row = reviewHooks && mode === "--execute"
     ? await reviewHooks.readSignal(statement, 900000)
@@ -38,11 +39,12 @@ try {
   } else {
     ledger = openLedger(join(dir,"execution.sqlite"));
     bindGateAccount(ledger,"live-btc-dual",account);
-    reviewHooks?.observe(venue, symbol, row.bar_time, target);
+    reviewHooks?.observe(venue, symbol, row.bar_time, target, feed);
     const status = await executeTarget(ledger,venue,{strategy:"btc15-dual",symbol,bar:row.bar_time,target});
     console.log(JSON.stringify({mode:"live",symbol,orderContracts,bar:row.bar_time,target,status}));
   }
 } finally {
+  feed?.close();
   ledger?.close();
   source.close();
   await venue.close();

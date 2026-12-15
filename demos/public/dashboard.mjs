@@ -314,8 +314,37 @@ export function setupDashboard() {
   const contractTabs = $('contract-tabs');
   const contractPanel = $('contract-panel');
   const positionsTable = $('live-positions');
+  const viewTabs = [...$('live-view-tabs').children];
+  const historyBases = new Set(['BTC', 'ZEC']);
+  let historyView = false;
+  let historyBase = 'BTC';
+  let lastPositions;
+  for (const [index, tab] of viewTabs.entries()) {
+    tab.onclick = () => {
+      if (tab.getAttribute('aria-selected') === 'true') return;
+      historyView = tab.id === 'live-history-tab';
+      for (const button of viewTabs) {
+        button.setAttribute('aria-selected', String(button === tab));
+        button.tabIndex = button === tab ? 0 : -1;
+      }
+      $('live-view').setAttribute('aria-labelledby', tab.id);
+      $('live-history-note').hidden = !historyView;
+      positionsTable.hidden = historyView;
+      contractTabs.setAttribute('aria-label', historyView ? '历史合约' : '持仓合约');
+      showPositions(lastPositions, historyView ? historyBase : symbolSelect.value);
+      $('live-refresh').click();
+    };
+    tab.onkeydown = event => {
+      const next = {ArrowLeft:1-index, ArrowRight:1-index, Home:0, End:1}[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      viewTabs[next].click();
+      viewTabs[next].focus();
+    };
+  }
 
   function markContract(base) {
+    if (historyView) historyBase = base;
     symbolSelect.value = base;
     for (const tab of contractTabs.children) {
       const active = tab.value === base;
@@ -335,18 +364,21 @@ export function setupDashboard() {
   }
 
   function showPositions(response, preferred) {
+    lastPositions = response;
     const positions = (response?.data ?? []).filter(p => Number(p.size) && p.contract.endsWith('_USDT'));
     const held = [...new Set(positions.map(p => p.contract.slice(0, -5)))];
-    const selected = held.includes(preferred) ? preferred : held[0];
+    for (const base of held) historyBases.add(base);
+    const choices = historyView ? [...historyBases] : held;
+    const selected = choices.includes(preferred) ? preferred : choices[0];
     const focused = contractTabs.contains(document.activeElement);
-    symbolSelect.replaceChildren(...held.map(base => option(base, base + '/USDT')));
-    symbolSelect.disabled = !held.length;
-    contractPanel.hidden = !held.length;
+    symbolSelect.replaceChildren(...choices.map(base => option(base, base + '/USDT')));
+    symbolSelect.disabled = !choices.length;
+    contractPanel.hidden = !choices.length;
     contractTabs.replaceChildren();
     table(positionsTable, ['合约', '带方向张数', '开仓均价', '未实现盈亏', '持仓模式'],
       positions.map(row => [row.contract, num(row.size), num(row.entry), num(row.pnl), row.mode]),
       response?.error ?? '暂无实盘持仓');
-    for (const [index, base] of held.entries()) {
+    for (const [index, base] of choices.entries()) {
       const tab = document.createElement('button');
       tab.type = 'button';
       tab.id = 'contract-tab-' + index;
@@ -359,9 +391,9 @@ export function setupDashboard() {
       tab.onkeydown = event => {
         if (!['ArrowLeft','ArrowRight'].includes(event.key)) return;
         event.preventDefault();
-        const next = (index + (event.key === 'ArrowLeft' ? -1 : 1) + held.length) % held.length;
+        const next = (index + (event.key === 'ArrowLeft' ? -1 : 1) + choices.length) % choices.length;
         contractTabs.children[next].focus();
-        switchContract(held[next]);
+        switchContract(choices[next]);
       };
       contractTabs.append(tab);
     }
@@ -654,7 +686,13 @@ export function setupDashboard() {
       }
       table($('gate-log-rows'), ['执行时间', '项目', '状态'], log, '暂无操作记录');
       if (summaryOnly) return;
-      if (auto && !data.positions.ok) {
+      if (!data.configured) {
+        showPositions(undefined, base);
+        contractPanel.hidden = true;
+        return;
+      }
+      for (const spec of data.specifications) historyBases.add(spec.base);
+      if (auto && !historyView && !data.positions.ok) {
         $('live-status').textContent = '持仓刷新失败，保留上次查询结果';
         return;
       }

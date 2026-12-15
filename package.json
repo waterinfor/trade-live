@@ -10,6 +10,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "node --test \"demos/*.test.mjs\" \"execution/*.test.mjs\" \"btc-live/*.test.mjs\" \"zec-live/*.test.mjs\""
+    "test": "node --test \"demos/*.test.mjs\" \"execution/*.test.mjs\" \"btc-live/*.test.mjs\" \"zec-live/*.test.mjs\" \"live-review/*.test.mjs\"",
+    "probe:gate": "node live-review/probe.mjs"
   }
 }

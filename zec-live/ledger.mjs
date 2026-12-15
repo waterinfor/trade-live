@@ -80,9 +80,13 @@ const terminalOrder = order => ["closed", "canceled", "expired", "rejected"].inc
 async function reconcile(db, venue, intent, { allowIncomplete = false } = {}) {
   // An unacknowledged create is ambiguous. Lookup only, even on timeout/404.
   const order = await findOrder(venue, intent);
-  const trades = venue.fetchOrderFills
-    ? await venue.fetchOrderFills(order, intent.symbol)
-    : await venue.fetchMyTrades(intent.symbol, undefined, 1000, { order_id: order.id });
+  // Only overlap reads after verifying the exchange order against the durable intent.
+  const [trades, position] = await Promise.all([
+    venue.fetchOrderFills
+      ? venue.fetchOrderFills(order, intent.symbol)
+      : venue.fetchMyTrades(intent.symbol, undefined, 1000, { order_id: order.id }),
+    venue.fetchPosition(intent.symbol),
+  ]);
   const unique = new Map();
   for (const t of trades.filter((t) => t.order === order.id)) {
     if (
@@ -102,7 +106,6 @@ async function reconcile(db, venue, intent, { allowIncomplete = false } = {}) {
   const total = cleanQuantity([...unique.values()].reduce((sum, t) => sum + t.amount, 0));
   if (total !== order.filled || total > Math.abs(intent.delta))
     throw Error("Order and trade history disagree; retry reconciliation");
-  const position = await venue.fetchPosition(intent.symbol);
   const actual = signedPosition(position, venue.market(intent.symbol).precision.amount);
   if (actual !== cleanQuantity(intent.before_qty + Math.sign(intent.delta) * total))
     throw Error("Position and fills disagree; retry reconciliation");
@@ -180,8 +183,11 @@ export async function executeTarget(
       if (!(await reconcile(db, venue, existing))) return "pending";
       continue;
     }
-    const position = signedPosition(await venue.fetchPosition(symbol), venue.market(symbol).precision.amount);
-    if (venue.verifyNoOpenOrders) await venue.verifyNoOpenOrders(symbol);
+    const [snapshot] = await Promise.all([
+      venue.fetchPosition(symbol),
+      venue.verifyNoOpenOrders?.(symbol),
+    ]);
+    const position = signedPosition(snapshot, venue.market(symbol).precision.amount);
     const action = atomic(db, () => {
       if (pending(db, symbol)) return { retry: true };
       const last = db

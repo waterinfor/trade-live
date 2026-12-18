@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { contractPage } from './market-sources.mjs';
 import { gateOverview } from './gate-readonly.mjs';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 
-test('180-day paper fills reconcile to marked equity with both reversal legs charged', () => {
-  const r=JSON.parse(gunzipSync(readFileSync(new URL('./paper180.json.gz',import.meta.url))));
+const replayFile=new URL('./paper180.json.gz',import.meta.url);
+test('180-day paper fills reconcile to marked equity with both reversal legs charged',
+  {skip: !existsSync(replayFile) && 'Requires locally generated paper180.json.gz'}, () => {
+  const r=JSON.parse(gunzipSync(readFileSync(replayFile)));
   assert.equal(r.end-r.start,180*86400000);
   for(const [symbol,mult] of Object.entries({BTC:0.0001,ZEC:0.01,ETH:0.01,SOL:1,XRP:10})){
     const {points,events,stats}=r.assets[symbol];

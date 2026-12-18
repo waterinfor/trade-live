@@ -41,7 +41,7 @@ if [[ $id == eth1h && -f data/fail ]]; then exit 17; fi
       }
       assert.equal(readFileSync(data('latest.log'),'utf8').match(/ done$/gm)?.length,5);
       // The snapshot may already contain a result while its owner is still archiving it.
-      for(const id of ['btc15','zec1h','eth1h','xrp1h','btc6h']){
+      for(const id of ['btc8h','zec1h','eth1h','xrp1h','btc6h']){
         execFileSync('flock',['-w','2',data('parallel/'+id+'.lock'),'true']);
       }
       writeFileSync(data('fail'),'');
@@ -53,7 +53,7 @@ if [[ $id == eth1h && -f data/fail ]]; then exit 17; fi
     }
     assert.deepEqual(await first,[0,null]);
     const calls=readFileSync(data('calls'),'utf8').trim().split('\n');
-    for(const id of ['btc15','zec1h','eth1h','sol1h','xrp1h','btc6h']){
+    for(const id of ['btc8h','zec1h','eth1h','sol1h','xrp1h','btc6h']){
       assert.equal(calls.filter(x=>x==='signal '+id).length,id==='sol1h'?1:2);
       assert.equal(calls.filter(x=>x==='worker '+id).length,['eth1h','sol1h'].includes(id)?1:2);
     }

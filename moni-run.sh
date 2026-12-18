@@ -3,7 +3,7 @@ set -uo pipefail
 umask 077
 cd "$(dirname "$0")" || exit 1
 export TRADE_LIVE_DB="$PWD/data/signals.sqlite"
-strategies=(btc15 zec1h eth1h sol1h xrp1h btc6h)
+strategies=(btc8h zec1h eth1h sol1h xrp1h btc6h)
 publish=false
 case "${1:-}" in
   --publish) publish=true ;;
@@ -42,7 +42,7 @@ run_strategy() (
     fi
     exit "$rc"
   }
-  if [ "$strategy" = btc15 ] || [ "$strategy" = btc6h ]; then
+  if [ "$strategy" = btc8h ] || [ "$strategy" = btc6h ]; then
     args=(demos/btc15-paper.mjs "$strategy")
   else
     base=${strategy%1h}

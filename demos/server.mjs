@@ -616,7 +616,13 @@ const server = createServer(async (req, res) => {
       return sendJson(res,200,await readZecReport());
     }
     if (req.method === 'GET' && url.pathname === '/api/execution/paper180') {
-      const body = await readFile(new URL('./paper180.json.gz', import.meta.url));
+      let body;
+      try {
+        body = await readFile(new URL('./paper180.json.gz', import.meta.url));
+      } catch (error) {
+        if (error.code === 'ENOENT') return sendJson(res,404,{error:'尚未生成本地 180 天回测数据'});
+        throw error;
+      }
       res.writeHead(200, {'content-type':'application/json', 'content-encoding':'gzip', 'cache-control':'no-cache'});
       res.end(body);
       return;

@@ -28,3 +28,7 @@ source-ip
 **/LIVE_ENABLED
 **/__pycache__/
 *.pyc
+
+# Local market replay and generated backtest output
+/demos/paper180.json.gz
+/research/BTC-periods.html

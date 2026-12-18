@@ -8,7 +8,9 @@ import { btcUnit, paperFeeRate, paperLegs, paperSlippage } from './paper-setting
 const symbol = 'BTC/USDT';
 
 export async function tickBtc(strategy, store, provider, clock = Date.now, candleOptions) {
-  if (!['btc15', 'btc6h'].includes(strategy)) throw Error('Unknown BTC paper strategy');
+  if (!['btc15', 'btc6h', 'btc8h'].includes(strategy)) throw Error('Unknown BTC paper strategy');
+  if (strategy === 'btc8h' && !store.db.prepare('SELECT 1 FROM btc8h_decisions LIMIT 1').get())
+    throw Error('BTC 8h paper requires a verified handoff');
   const signal = await prepareSignal(strategy,store,provider,clock,{paper:true,live:candleOptions});
   if (!signal) return;
   const {previous,held:oldPosition,side,close,end,missed,commit} = signal;

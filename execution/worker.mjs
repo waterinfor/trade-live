@@ -33,7 +33,7 @@ if (!values.source && !cancel)
     "Supply --source <trade-live.sqlite> and --strategy <strategy id>",
   );
 const sourcePath = values.source && realpathSync(values.source);
-if (values.strategy === "btc6h" && mode !== "paper") throw Error("btc6h is paper only");
+if (["btc6h","btc8h"].includes(values.strategy) && mode !== "paper") throw Error(values.strategy + " is paper only");
 const root = resolve(values.state ?? (mode === "paper" ? "data" : "data/" + mode));
 const state = values.strategy === "btc6h" ? join(root, "btc6h") : root;
 mkdirSync(state, { recursive: true });

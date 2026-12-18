@@ -91,8 +91,9 @@ Trade Live 是由 [waterinfor](https://github.com/waterinfor) 独立维护的项
 这些入口依赖 `resident/signal.mjs` 和 `resident/schedule.mjs`，部署时一起更新。
 模拟盘应使用独立的 `TRADE_LIVE_DB`，不能与常驻实盘服务共用决策表。
 
-云端模拟盘将 [moni-run.sh](moni-run.sh) 部署为 `run.sh`，由原有分钟任务执行 `run.sh --publish`。BTC 15 分钟、ZEC、ETH、SOL、XRP 和 BTC 6 小时各用一个子进程。每个策略按顺序生成信号和执行模拟订单，信号失败时仅跳过该策略的执行。信号和执行分别限时 100 秒和 45 秒，超时先发送 TERM，5 秒后仍未退出再发送 KILL。
+云端模拟盘将 [moni-run.sh](moni-run.sh) 部署为 `run.sh`，由原有分钟任务执行 `run.sh --publish`。BTC 8 小时（主策略，EMA 80/100、缓冲 0.35%、5 张）、ZEC、ETH、SOL、XRP 和独立的 BTC 6 小时各用一个子进程。每个策略按顺序生成信号和执行模拟订单，信号失败时仅跳过该策略的执行。信号和执行分别限时 100 秒和 45 秒，超时先发送 TERM，5 秒后仍未退出再发送 KILL。
 
+- 仅首次从主账本 BTC 15 分钟切换时，在调度维护锁内备份并校验信号库、执行账本和模拟交易所，再从云端模拟盘根目录执行 `./bin/node demos/btc8h-migrate.mjs`。脚本核对 15 分钟决策和持仓，保留原现金及仓位，用 4 小时行情校验 800 根预热 K 线，用分钟行情核对最后完整的 8 小时 K 线。确认新账本检查点对齐且成交数不变后再启用新的 run.sh。不要在同一账本同时运行 btc15 和 btc8h。后续由 `demos/btc15-paper.mjs btc8h` 处理新收盘，原 15 分钟表保留供复查。
 - 每个策略独占 `data/parallel/<策略>.lock`。下次调度只跳过仍在运行的策略。每轮对 `data/run.lock` 持共享锁，维护时对同一文件取排他锁。BTC 6 小时继续单独使用 `data/btc6h/` 账本。
 - `data/parallel/<策略>.next` 记录进行中的输出，完成后原子替换同名 `.log`。发布模式每完成一个策略就更新 `data/latest.log` 并追加到 `../live-review/signals-YYYY-MM-DD.log`。汇总文件包含各策略最近一次完成的结果，时间可能不同。不要再从定时任务重定向到 `latest.log` 或重复归档。省略 `--publish` 时仅将分策略结果输出到终端并保留分策略日志。
 - 使用 Linux 的 Bash、flock 和 GNU timeout。运行 `node --test execution/paper-schedule.test.mjs` 在临时目录验证任务重叠与失败隔离。
@@ -127,5 +128,3 @@ node .\demos\04-optimize-futures-strategies.mjs
 npm ci --prefix demos --ignore-scripts
 node .\demos\server.mjs
 ```
-
-> 安全提醒：`gateio-key.txt` 及本地 `.cache/` 已加入 `.gitignore`，切勿将真实 API Secret 提交至代码仓库。

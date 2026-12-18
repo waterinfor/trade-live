@@ -1,17 +1,11 @@
 import { pathToFileURL } from 'node:url';
-import { ema, sma, GateioClient, GateioFuturesProvider, loadCandles } from '../TickWire/dist/index.js';
-import { dualMaTarget, FUTURES_COSTS } from './futures-optimizer.mjs';
+import { GateioClient, GateioFuturesProvider } from '../TickWire/dist/index.js';
+import { prepareSignal, hourlyStrategies } from '../resident/signal.mjs';
+import { FUTURES_COSTS } from './futures-optimizer.mjs';
 import { TradeDatabase } from './database.mjs';
 import { paperFeeRate, paperLegs, paperSlippage, zecLots } from './paper-settings.mjs';
 
-export const hourlyStrategies = {
-  ZEC: {average:ema, entryPeriod:25, trendPeriod:30, buffer:0.0035, multiplier:0.01, lotStep:1},
-  ETH: {average:ema, entryPeriod:80, trendPeriod:300, buffer:0.0035, multiplier:0.01, lotStep:0.1},
-  SOL: {average:sma, entryPeriod:30, trendPeriod:300, buffer:0.0035, multiplier:1, lotStep:0.1},
-  XRP: {average:sma, entryPeriod:30, trendPeriod:60, buffer:0.0025, multiplier:10, lotStep:0.1},
-};
-const hour = 3_600_000;
-const lastBar = now => Math.floor(now / hour) * hour - hour;
+export { hourlyStrategies };
 
 function midpoint(q, now) {
   if (!(q.bid > 0 && q.ask >= q.bid && Number.isFinite(q.ask)) ||
@@ -23,34 +17,17 @@ function executionPrice(q, side) {
   return side > 0 ? q.ask * (1 + paperSlippage) : q.bid * (1 - paperSlippage);
 }
 
-export async function tickHourly(base, store, provider, client, clock = Date.now) {
+export async function tickHourly(base, store, provider, client, clock = Date.now, candleOptions) {
   if (!Object.hasOwn(hourlyStrategies, base)) throw Error('Unknown hourly strategy: ' + base);
-  const {average, entryPeriod, trendPeriod, buffer, multiplier:expectedMultiplier, lotStep} = hourlyStrategies[base];
-  const warmup = Math.max(300, trendPeriod * (average === ema ? 8 : 1));
+  const {multiplier:expectedMultiplier, lotStep} = hourlyStrategies[base];
   const symbol = base + '/USDT';
   const prefix = base.toLowerCase() + '1h';
-  const positionColumn = 'position_' + base.toLowerCase();
-  const end = lastBar(clock());
-  const checkpoint = store.db.prepare('SELECT * FROM '+prefix+'_decisions ORDER BY bar_time DESC LIMIT 1');
-  const previous = checkpoint.get();
-  if (previous && previous.bar_time >= end) return;
-  const first = previous ? previous.bar_time + hour : end;
-  const start = first - warmup * hour;
-  const rows = await loadCandles({ provider, instrument: symbol, timeframe: '1h', from: start, to: end, store });
-  if (rows.length !== (end-start)/hour + 1 || rows.some((c,i) => !c.closed || c.time !== start+i*hour)) {
-    throw Error('Incomplete closed hourly candles for ' + symbol);
-  }
-  const closes = rows.map(r => r.close);
-  const entry = average(closes,entryPeriod), trend = average(closes,trendPeriod);
-  const held = previous?.[positionColumn] ?? 0;
-  let side = Math.sign(held);
-  for (let i = warmup; i < rows.length; i++) {
-    side = dualMaTarget(side,closes[i],closes[i-1],trend[i],entry[i]*(1+buffer),entry[i]*(1-buffer),
-      entry[i-1]*(1+buffer),entry[i-1]*(1-buffer),true);
-  }
+  const signal = await prepareSignal(prefix,store,provider,clock,{paper:true,live:candleOptions});
+  if (!signal) return;
+  const {previous,held,side,close,end,missed,commit} = signal;
   let position = held;
   let cash = previous?.cash_usdt ?? FUTURES_COSTS.initialCash;
-  let mark = closes.at(-1), btcReference = null;
+  let mark = close, btcReference = null;
   const fills = [];
   const fixed = base === 'ZEC';
   if (side !== Math.sign(held) || (fixed && held !== side * zecLots * expectedMultiplier)) {
@@ -78,12 +55,9 @@ export async function tickHourly(base, store, provider, client, clock = Date.now
       fills.push({ quantity,price,fee });
     }
   }
-  const at = clock();
-  if (lastBar(at) !== end) throw Error('New hourly candle closed during evaluation');
-  store.transaction(() => {
-    if (checkpoint.get()?.bar_time !== previous?.bar_time) return;
+  commit(at => {
     store.db.prepare('INSERT INTO '+prefix+'_decisions VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(end,at,closes.at(-1),side,position,cash,cash+position*mark,(end-first)/hour,btcReference);
+      .run(end,at,close,side,position,cash,cash+position*mark,missed,btcReference);
     const add = store.db.prepare('INSERT INTO '+prefix+'_fills VALUES(?,?,?,?,?,?)');
     fills.forEach((f,i) => add.run(end,i,at,f.quantity,f.price,f.fee));
   });
@@ -100,5 +74,5 @@ export const tickZec = (store, provider, client, clock) => tickHourly('ZEC',stor
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const store = new TradeDatabase();
-  try { await tickHourly(process.argv[2] ?? 'ZEC',store,new GateioFuturesProvider(),new GateioClient()); } finally { store.db.close(); }
+  try { await tickHourly(process.argv[2] ?? 'ZEC',store,new GateioFuturesProvider({retries:0}),new GateioClient(),Date.now,{}); } finally { store.db.close(); }
 }

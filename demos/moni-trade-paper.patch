@@ -1,0 +1,74 @@
+--- a/execution/signals.mjs
++++ b/execution/signals.mjs
+@@ -1,5 +1,10 @@
+ import { cleanQuantity, validLots } from "./contracts.mjs";
+ const sources = {
++  btc6h: {
++    table: "btc6h_decisions",
++    column: "position_btc",
++    symbol: "BTC/USDT:USDT",
++  },
+   btc15: {
+     table: "btc15_decisions",
+     column: "position_btc",
+--- a/execution/worker.mjs
++++ b/execution/worker.mjs
+@@ -21,7 +21,7 @@
+     "Supply --source <trade-live.sqlite> and --strategy <strategy id>",
+   );
+ const sourcePath = realpathSync(values.source);
+-const state = resolve(values.state);
++const state = values.strategy === "btc6h" ? resolve(values.state,"btc6h") : resolve(values.state);
+ mkdirSync(state, { recursive: true });
+ const ledgerPath = join(state, "execution.sqlite"),
+   venuePath = join(state, "paper-gate.sqlite");
+--- a/execution/paper-gate.mjs
++++ b/execution/paper-gate.mjs
+@@ -1,3 +1,4 @@
++import {paperFeeRate, paperSlippage} from "../demos/paper-settings.mjs";
+ import { validLots } from "./contracts.mjs";
+ import { gate, OrderNotFound } from "ccxt";
+ import { DatabaseSync } from "node:sqlite";
+@@ -38,7 +39,7 @@
+         contractSize,
+         precision: { amount: step, price: tick },
+         limits: { amount: { min: step } },
+-        info: { enable_decimal: step < 1, taker_fee_rate: "0.00075" },
++        info: { enable_decimal: step < 1, taker_fee_rate: String(paperFeeRate) },
+       })),
+     );
+   }
+@@ -91,10 +92,10 @@
+         (Math.sign(size) === Math.sign(held) || Math.abs(size) > Math.abs(held))
+       )
+         throw Error("Invalid reduce-only leg");
+-      const px = this.reference * (1 + Math.sign(size) * 0.0003);
++      const px = this.reference * (1 + Math.sign(size) * paperSlippage);
+       if (!Number.isFinite(px) || px <= 0)
+         throw Error("Missing paper reference price");
+-      const fee = Math.abs(size) * market.contractSize * px * 0.00075;
++      const fee = Math.abs(size) * market.contractSize * px * paperFeeRate;
+       const o = this.book
+         .prepare(
+           "INSERT INTO orders(text,contract,size,px,fee,time,reduce_only) VALUES(?,?,?,?,?,?,?) RETURNING *",
+--- a/run.sh
++++ b/run.sh
+@@ -1,14 +1,14 @@
+ #!/bin/bash
+ set -u
+ umask 077
+-cd "$HOME/moni-trade" || exit 1
++cd "$(dirname "$0")" || exit 1
+ export TRADE_LIVE_DB="$PWD/data/signals.sqlite"
+ exec 9>data/run.lock
+ flock -n 9 || exit 0
+ rc=0
+-for strategy in btc15 zec1h eth1h sol1h xrp1h; do
+-  if [ "$strategy" = btc15 ]; then
+-    args=(demos/btc15-paper.mjs)
++for strategy in btc15 zec1h eth1h sol1h xrp1h btc6h; do
++  if [ "$strategy" = btc15 ] || [ "$strategy" = btc6h ]; then
++    args=(demos/btc15-paper.mjs "$strategy")
+   else
+     base=${strategy%1h}
+     args=(demos/zec1h-paper.mjs "${base^^}")

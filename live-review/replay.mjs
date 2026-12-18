@@ -1,30 +1,35 @@
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ema } from "../moni-trade/TickWire/dist/index.js";
-import { dualMaTarget } from "../moni-trade/demos/futures-optimizer.mjs";
-import { hourlyStrategies } from "../moni-trade/demos/zec1h-paper.mjs";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+
+// Deployed reviews live under gate-io/live-review; the service is one level above gate-io.
+const root = new URL(existsSync(new URL('../resident/signal.mjs',import.meta.url)) ? '../' : '../../',import.meta.url);
+const {btcStrategy,hourlyStrategies,specs} = await import(new URL('resident/signal.mjs',root));
+const {dualMaTarget} = await import(new URL('demos/futures-optimizer.mjs',root));
 
 process.umask(0o077);
-const source = new DatabaseSync(join(homedir(),"gate-io","moni-trade/data/signals.sqlite"),{readOnly:true});
 const review = new DatabaseSync(join(homedir(),"gate-io","live-review/live-analytics.sqlite"));
 review.exec("PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS indicators(coin TEXT,bar INTEGER,data TEXT,PRIMARY KEY(coin,bar))");
-const btc = readFileSync(join(homedir(),"gate-io","moni-trade/demos/btc15-paper.mjs"),"utf8");
-const settings = {
-  BTC: {entryPeriod:Number(btc.match(/entry = ema\(closes,(\d+)/)[1]),
-        trendPeriod:Number(btc.match(/trend = ema\(closes,(\d+)/)[1]),
-        buffer:Number(btc.match(/const buffer = ([\d.]+)/)[1]),average:ema},
-  ZEC: hourlyStrategies.ZEC
-};
+const settings = {BTC:btcStrategy,ZEC:hourlyStrategies.ZEC};
 const insert = review.prepare("INSERT OR IGNORE INTO indicators VALUES(?,?,?)");
-const candles = source.prepare("SELECT time,close FROM candles WHERE provider='gateio-futures' AND symbol=? AND timeframe=? AND time BETWEEN ? AND ? ORDER BY time");
 for (const coin of ["BTC","ZEC"]) {
-  const {entryPeriod,trendPeriod,buffer,average} = settings[coin];
-  const period = coin==="BTC" ? "15m" : "1h";
-  const step = coin==="BTC" ? 900000 : 3600000;
-  const warm = coin==="BTC" ? 800 : Math.max(300,trendPeriod*8);
-  const column = "position_"+coin.toLowerCase();
+  let source;
+  try {
+    source = new DatabaseSync(join(homedir(),"gate-io",coin.toLowerCase()+"-live","signals.sqlite"),{readOnly:true});
+    replay(coin,source);
+    if(coin==='BTC') replay('BTC8H',source);
+  } catch (error) {
+    console.error(coin,"signal replay failed",error.code ?? error.name);
+    process.exitCode=1;
+  } finally { source?.close(); }
+}
+function replay(coin,source) {
+  const candles = source.prepare("SELECT time,close FROM candles WHERE provider='gateio-futures' AND symbol=? AND timeframe=? AND time BETWEEN ? AND ? ORDER BY time");
+  const {entryPeriod,trendPeriod,buffer,average} = settings[coin==='BTC8H'?'BTC':coin];
+  const [,period,step,warm] = coin==="BTC8H" ? ["BTC","8h",28800000,800] : coin==="BTC" ? specs.btc15 : specs.zec1h;
+  const asset=coin==='BTC8H'?'BTC':coin;
+  const column = "position_"+asset.toLowerCase();
   const decisions = review.prepare("SELECT bar,data FROM decision WHERE coin=? AND NOT EXISTS (SELECT 1 FROM indicators WHERE coin=decision.coin AND bar=decision.bar) ORDER BY bar").all(coin);
   for (const {bar,data} of decisions) {
     const decision = JSON.parse(data);
@@ -32,7 +37,7 @@ for (const coin of ["BTC","ZEC"]) {
     const prior = prev ? Math.sign(JSON.parse(prev.data)[column]) : 0;
     let side = prior;
     const start = bar-(warm+decision.missed_bars)*step;
-    const rows = candles.all(coin+"/USDT",period,start,bar);
+    const rows = candles.all(asset+"/USDT",period,start,bar);
     if (rows.length!==warm+decision.missed_bars+1 || rows.some((r,i)=>r.time!==start+i*step)) continue;
     const closes = rows.map(r=>r.close);
     const entry = average(closes,entryPeriod);
@@ -48,4 +53,3 @@ for (const coin of ["BTC","ZEC"]) {
   }
 }
 review.close();
-source.close();

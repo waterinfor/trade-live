@@ -93,6 +93,10 @@ def report(title, start):
             size = float(fill["size"])
             if t >= start:
                 decision = db.execute("SELECT data FROM decision WHERE coin=? AND bar=?", (coin,bar)).fetchone()
+                if coin == "BTC":
+                    for rec in db.execute("SELECT data FROM decision WHERE coin='BTC8H' AND bar=?", (bar,)):
+                        if json.loads(rec[0])["observed_at"] <= t*1000 + 1000:
+                            decision = rec
                 if decision:
                     delays.append(t-json.loads(decision[0])["observed_at"]/1000)
                 if client in quotes:

@@ -156,7 +156,7 @@ def candles(series):
 def sync(coin, strategy):
     folder = HOME / (coin.lower() + "-live")
     ledger = readonly(folder / "execution.sqlite")
-    source = readonly(DATA / "signals.sqlite")
+    source = readonly(folder / "signals.sqlite")
     files = [HOME / "moni-trade/demos" / name for name in
              (strategy + "-paper.mjs", "futures-optimizer.mjs")]
     code = folder / "btc15-dual-5lots" if coin == "BTC" else folder
@@ -167,6 +167,8 @@ def sync(coin, strategy):
         files = [p for p in files if p.name not in (coin.lower()+"-run.mjs", "observe.mjs")]
         files.extend(resident / name for name in ("live.mjs", "schedule.mjs", "signal.mjs"))
         files.append(HOME.parent / "live-review/observe.mjs")
+        if coin == "BTC" and (resident / "btc-handoff.mjs").is_file():
+            files.append(resident / "btc-handoff.mjs")
     archive = {p.name: p.read_text() for p in files}
     version = hashlib.sha256(json.dumps(archive).encode()).hexdigest()
     path = BASE / (version + ".json")
@@ -179,6 +181,17 @@ def sync(coin, strategy):
                    (coin, row["bar_time"], version if last else "pre-collection", json.dumps(dict(row))))
         advance(strategy, row["bar_time"])
     step = 900 if coin == "BTC" else 3600
+    if coin == "BTC" and source.execute("SELECT 1 FROM sqlite_master WHERE name='btc8h_plan'").fetchone():
+        switched = source.execute("SELECT seed FROM btc8h_plan WHERE activated_at IS NOT NULL").fetchone()
+        if switched:
+            # Keep 15m history, and never replay the synthetic flat anchor as a trade.
+            strategy, step = "btc8h", 28800
+            last = max(cursor(strategy, 0), switched[0])
+            for row in source.execute("SELECT * FROM btc8h_decisions WHERE bar_time>? ORDER BY bar_time", (last,)):
+                db.execute("INSERT OR IGNORE INTO decision VALUES(?,?,?,?)",
+                           ("BTC8H", row["bar_time"], version, json.dumps(dict(row))))
+                last = row["bar_time"]
+            advance(strategy, last)
     if now - cursor(strategy, 0)/1000 > 2*step + 75:
         event(coin, "stale signal")
     for row in ledger.execute("SELECT * FROM intents WHERE status!='done'"):

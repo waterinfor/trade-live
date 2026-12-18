@@ -1,9 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { ema, GateioFuturesProvider, loadCandles } from '../TickWire/dist/index.js';
+import { GateioFuturesProvider } from '../TickWire/dist/index.js';
 import { SQLiteStore } from '../TickWire/dist/series/sqlite.js';
-import { dualMaTarget } from './futures-optimizer.mjs';
+import { hourlyStrategies, signalSide, verifiedBars } from '../resident/signal.mjs';
+import { closedBar } from '../resident/schedule.mjs';
 import { trainZec } from './bias-backtest.mjs';
 
 const hour=3600000, size=0.05, fee=0.0005, slip=0.0003;
@@ -50,11 +51,34 @@ export function advance(s,target,bar,quote,rule) {
 }
 
 export function signal(rows,side) {
-  const c=rows.slice(-301).map(r=>r.close);
-  const entry=ema(c,25), trend=ema(c,30).at(-1), fast=entry.at(-1), close=c.at(-1);
-  const target=dualMaTarget(side,close,c.at(-2),trend,fast*1.0035,fast*0.9965,
-    entry.at(-2)*1.0035,entry.at(-2)*0.9965,true);
+  const window=rows.slice(-301);
+  const c=window.map(r=>r.close);
+  const {average,entryPeriod,trendPeriod}=hourlyStrategies.ZEC;
+  const fast=average(c,entryPeriod).at(-1), trend=average(c,trendPeriod).at(-1), close=c.at(-1);
+  const target=signalSide('zec1h',window,side);
   return {target,fast,trend,close,bias:100*(close/fast-1)};
+}
+
+// The training window exceeds the exchange's minute history. Reuse only our
+// verified history; always verify the actual forward bars against minutes.
+export async function forwardBars(store,provider,first,latest) {
+  const key={provider:provider.id+':forward-v1',symbol:'ZEC/USDT',timeframe:'1h'};
+  const from=first-1260*hour;
+  let history=store.readRange(key,from,first-1).candles;
+  const bootstrap=history.length!==1260 || history.some((r,i)=>r.time!==from+i*hour);
+  if (bootstrap) history=await verifiedBars(provider,'zec1h',from,first-hour,'30m');
+  const fresh=await verifiedBars(provider,'zec1h',first,latest);
+  const rows=history.concat(fresh);
+  await store.append(key,bootstrap ? rows : fresh,[[bootstrap ? from : first,latest+hour-1]]);
+  return rows;
+}
+
+export function sourceHistory(source,bar) {
+  // A standalone paper database has a separate verified series. A live
+  // signal database keeps the same bars under the native provider name.
+  const query=source.prepare("SELECT time,close FROM candles WHERE provider=? AND symbol='ZEC/USDT' AND timeframe='1h' AND time<=? ORDER BY time DESC LIMIT 301");
+  const paper=query.all('gateio-futures:paper-v1',bar);
+  return (paper.length ? paper : query.all('gateio-futures',bar)).reverse();
 }
 
 async function run() {
@@ -66,18 +90,17 @@ async function run() {
   let state=last && JSON.parse(last.state);
   const provider=new GateioFuturesProvider();
   const latest=source.prepare('SELECT bar_time FROM zec1h_decisions ORDER BY bar_time DESC LIMIT 1').get().bar_time;
-  if (latest>Math.floor(Date.now()/hour)*hour-hour || (state && latest<state.bar)) throw Error('Invalid source clock');
+  if (latest>closedBar(Date.now(),hour) || (state && latest<state.bar)) throw Error('Invalid source clock');
   if (!state || latest>state.bar || !state.sharedFeed) {
     const first=state ? Math.min(state.bar+hour,latest) : latest;
-    const rows=await loadCandles({provider,store,instrument:'ZEC/USDT',timeframe:'1h',from:first-1260*hour,to:latest});
-    if (rows.length!==1261+(latest-first)/hour || rows.some((r,i)=>!r.closed || r.time!==first+(i-1260)*hour))
-      throw Error('Incomplete closed history');
+    const rows=await forwardBars(store,provider,first,latest);
     for (let i=1260;i<rows.length;i++) {
       const bar=rows[i].time;
       const decision=source.prepare('SELECT position_zec,close FROM zec1h_decisions WHERE bar_time=?').get(bar);
-      const sourceRows=source.prepare("SELECT time,close FROM candles WHERE provider='gateio-futures' AND symbol='ZEC/USDT' AND timeframe='1h' AND time<=? ORDER BY time DESC LIMIT 301").all(bar).reverse();
+      const sourceRows=sourceHistory(source,bar);
       if (!decision || sourceRows.length!==301 || sourceRows.some((r,k)=>r.time!==bar-(300-k)*hour) ||
-          decision.close!==sourceRows.at(-1).close) throw Error('Missing original hourly signal');
+          decision.close!==sourceRows.at(-1).close || decision.close!==rows[i].close)
+        throw Error('Missing or misaligned original hourly signal');
       const original=Math.sign(decision.position_zec);
       const history=rows.slice(i-1260,i+1);
       const info=signal(sourceRows,state?.bias.side ?? original);
@@ -101,8 +124,7 @@ async function run() {
         if (bar!==latest) state.catchup++;
         if (bar+hour>=state.next) {
           // The new parameters only apply to orders after this candle has closed.
-          const fresh=await loadCandles({provider,instrument:'ZEC/USDT',timeframe:'1h',from:bar-1260*hour,to:bar});
-          state.training=trainZec(fresh);
+          state.training=trainZec(history);
           state.next+=240*hour;
         }
         fills.original=advance(state.original,original,info,quote);

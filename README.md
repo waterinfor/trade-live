@@ -16,7 +16,8 @@ Trade Live 是由 [waterinfor](https://github.com/waterinfor) 独立维护的项
 
 ## 实盘运行与复核
 
-- [常驻服务](resident/README.md) 并行处理 BTC 15 分钟和 ZEC 1 小时信号。模拟交易可独立调度。
+- [常驻服务](resident/README.md) 分别使用 trade-live-btc 和 trade-live-zec 两个独立进程处理 BTC 15 分钟和 ZEC 1 小时信号。模拟交易可独立调度。
+- [SOL 独立实盘](sol-live/README.md) 使用 1 小时 EMA 35/250 突破与 0.50% 缓冲，单边目标为 0.5 SOL，使用独立开关、锁和账本。
 - 在控制台的「交易 → Gate.io → 实盘交易」中，「实盘持仓」显示当前仓位，「线上实盘历史」可查询已平仓合约的价格曲线、成交回合与委托明细。默认查询最近 7 天，单次最长 31 天。
 - 在仓库根目录运行 `npm run probe:gate`，无需密钥即可测试 Gate 公共行情 REST 响应与 WebSocket 报价时效。测速不会下单。运行 `npm test` 可检查信号一致性、执行恢复和盘口采集。
 
@@ -83,13 +84,23 @@ Trade Live 是由 [waterinfor](https://github.com/waterinfor) 独立维护的项
 `/api/futures/report?generatedAt=<报告的 UTC 时间>` 读取。
 数据库使用 WAL；运行中备份请使用 SQLite 的在线备份接口或 `VACUUM INTO`。
 
-### BTC 15 分钟模拟盘
+### 模拟交易与实盘信号
 
-`node demos/btc15-paper.mjs` 检查最新收盘 K 线。策略固定使用 EMA 80/100、突破和 0.35% 缓冲，
-目标持仓为 −0.001、0 或 +0.001 BTC。起始模拟资金为 10,000 USDT，每笔按盘口买一或卖一、
-0.03% 滑点和 0.075% 手续费撮合，未计资金费。首次从空仓开始；中断后回看漏过的信号，
-按当前报价调到最新目标仓位。每根 K 线的决定与对应成交在同一 SQLite 事务中写入。
-状态接口为 `GET /api/paper/btc-15m`。
+`node demos/btc15-paper.mjs` 运行 BTC 15 分钟模拟盘，加参数 `btc6h` 运行独立的 6 小时策略。
+`node demos/zec1h-paper.mjs SOL` 运行小时策略，支持 ZEC、ETH、SOL 和 XRP。
+这些入口依赖 `resident/signal.mjs` 和 `resident/schedule.mjs`，部署时一起更新。
+模拟盘应使用独立的 `TRADE_LIVE_DB`，不能与常驻实盘服务共用决策表。
+
+云端模拟盘将 [moni-run.sh](moni-run.sh) 部署为 `run.sh`，由原有分钟任务执行 `run.sh --publish`。BTC 15 分钟、ZEC、ETH、SOL、XRP 和 BTC 6 小时各用一个子进程。每个策略按顺序生成信号和执行模拟订单，信号失败时仅跳过该策略的执行。信号和执行分别限时 100 秒和 45 秒，超时先发送 TERM，5 秒后仍未退出再发送 KILL。
+
+- 每个策略独占 `data/parallel/<策略>.lock`。下次调度只跳过仍在运行的策略。每轮对 `data/run.lock` 持共享锁，维护时对同一文件取排他锁。BTC 6 小时继续单独使用 `data/btc6h/` 账本。
+- `data/parallel/<策略>.next` 记录进行中的输出，完成后原子替换同名 `.log`。发布模式每完成一个策略就更新 `data/latest.log` 并追加到 `../live-review/signals-YYYY-MM-DD.log`。汇总文件包含各策略最近一次完成的结果，时间可能不同。不要再从定时任务重定向到 `latest.log` 或重复归档。省略 `--publish` 时仅将分策略结果输出到终端并保留分策略日志。
+- 使用 Linux 的 Bash、flock 和 GNU timeout。运行 `node --test execution/paper-schedule.test.mjs` 在临时目录验证任务重叠与失败隔离。
+
+- 模拟与实盘共用 `prepareSignal`、`verifiedBars` 和 `signalSide`。时间戳表示开盘时刻。例如 09:00 后的小时决策记录 08:00，取数到 08:59:59.999。BTC 6 小时按 UTC 对齐，验证全部 6 根小时线后取最后一根的收盘价。
+- 新决策与漏跑区间均绕过通用缓存，逐根与 1 分钟线核对时间和开高低收。BTC、ZEC、SOL 成交额异常只记录告警，ETH、XRP 保留原成交额校验。重试后仍失败、报价失效或跨过新周期时不推进决策。漏跑时只按最新目标调仓，不补造历史成交。
+- 首次运行或升级时按完整时间范围重取均线预热数据，用 5 分钟线校验价格，ETH 及 BTC 6 小时的较长窗口用 30 分钟线。预热期成交额聚合差异会告警。模拟行情使用独立的 `:paper-v1` 缓存，与决策和模拟成交一起提交。升级后的下一次决策会复核上一个收盘价，必要时补算其方向，保留原始决策和账本。旧收益仍可能受错位影响。
+- 仓库默认模拟仓位、费率和滑点见 `demos/paper-settings.mjs`，已有部署可能不同。BTC 15 分钟采用 EMA 80/100 和 0.35% 突破缓冲。策略按买卖盘口模拟成交，独立执行账本使用决策收盘价撮合，两者均未计资金费。状态接口为 `GET /api/paper/btc-15m`。
 
 ### 行情、策略和交易控制台
 

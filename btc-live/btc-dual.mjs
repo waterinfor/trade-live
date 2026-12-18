@@ -1,7 +1,7 @@
 import { RemoteGate } from "./gate-remote.mjs";
 
 export const symbol = "BTC/USDT:USDT";
-export const orderContracts = 5;
+export const orderContracts = 10;
 const contract = "BTC_USDT";
 
 export function positionFromLegs(rows) {
@@ -33,7 +33,9 @@ export class BtcDualGate extends RemoteGate {
   }
   verifyOrderSize(s, amount) {
     const m = this.market(s);
-    if (s !== symbol || amount !== orderContracts || m.contractSize !== 0.0001 ||
+    // Only a reduce-only exit can use the old five-contract size.
+    const legacy = Math.abs(this.ledgerPosition?.()) === 5 && amount === 5;
+    if (s !== symbol || (amount !== orderContracts && !legacy) || m.contractSize !== 0.0001 ||
         m.limits.amount.min !== 1 || m.info.in_delisting !== false)
       throw Error("BTC contract must be active with a minimum of one 0.0001 BTC contract");
     super.verifyOrderSize(s,amount);
@@ -44,6 +46,14 @@ export class BtcDualGate extends RemoteGate {
     if (type !== "market" || price !== undefined || !["buy","sell"].includes(side) ||
         typeof params.reduceOnly !== "boolean" || !/^t-[0-9a-f]{24}$/.test(params.clientOrderId))
       throw Error("Invalid BTC execution leg");
+    if (this.ledgerPosition) {
+      const before = this.ledgerPosition();
+      const delta = side === "buy" ? amount : -amount;
+      // A reduction must flatten. An opening leg must reach the exact target.
+      if (params.reduceOnly ? before + delta !== 0 :
+          before !== 0 || amount !== orderContracts)
+        throw Error("Unexpected position after order");
+    }
     const row = await this.privateFuturesPostSettleOrders({
       settle:"usdt",contract,size:side === "buy" ? amount : -amount,price:"0",tif:"ioc",
       reduce_only:params.reduceOnly,text:params.clientOrderId,

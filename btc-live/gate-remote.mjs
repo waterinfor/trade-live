@@ -1,4 +1,5 @@
-import { gate } from "ccxt";
+// Load the same Gate class without instantiating the full CCXT exchange registry.
+const {default:gate}=await import(new URL('src/gate.js',import.meta.resolve('ccxt')));
 import { validLots } from "./contracts.mjs";
 
 export const gateOrigins = {

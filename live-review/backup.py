@@ -12,7 +12,8 @@ today = dt.date.today()
 folder = base/"backup"/today.isoformat()
 folder.mkdir(parents=True, exist_ok=True)
 sources = {"btc": home/"btc-live/execution.sqlite", "zec": home/"zec-live/execution.sqlite",
-           "signals": home/"moni-trade/data/signals.sqlite", "review": base/"live-analytics.sqlite"}
+           "btc-signals": home/"btc-live/signals.sqlite", "zec-signals": home/"zec-live/signals.sqlite",
+           "review": base/"live-analytics.sqlite"}
 for name, path in sources.items():
     temp = folder/(name+".tmp")
     src = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)

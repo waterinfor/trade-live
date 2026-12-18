@@ -1,10 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { book, advance, net, signal } from './zec-forward.mjs';
+import { book, advance, net, signal, forwardBars, sourceHistory } from './zec-forward.mjs';
+import { TradeDatabase } from './database.mjs';
+import { candleFeed } from './paper-fixture.mjs';
 import { trainZec } from './bias-backtest.mjs';
 const rule={trigger:7,retreat:0.5};
 const next={trigger:12,retreat:3};
 const quote={bid:619,ask:620};
+test('forward reads the verified paper history in preference to shifted legacy prices',async t=>{
+  const store=new TradeDatabase(':memory:');
+  t.after(()=>store.db.close());
+  for (const [provider,close] of [['gateio-futures',123],['gateio-futures:paper-v1',124]]) {
+    const candle={time:0,open:close,high:close,low:close,close,volume:42,closed:true};
+    await store.append({provider,symbol:'ZEC/USDT',timeframe:'1h'},[candle],[[0,3599999]]);
+    assert.equal(sourceHistory(store.db,0).at(-1).close,close);
+  }
+});
+test('forward training ends at the verified close and extends by complete hourly bars',async t=>{
+  const store=new TradeDatabase(':memory:');
+  t.after(()=>store.db.close());
+  const h=3600000;
+  const rows=Array.from({length:1263},(_,i)=>({
+    time:i*h,open:i+1,close:i+1,high:i+1,low:i+1,volume:1,closed:true
+  }));
+  const read=candleFeed(rows), minutes=[];
+  const provider={id:'fake',getCandles(symbol,tf,q){
+    if (tf==='1m') minutes.push([q.from,q.to]);
+    return read(symbol,tf,q);
+  }};
+  assert.equal((await forwardBars(store,provider,1260*h,1260*h)).at(-1).close,1261);
+  const next=await forwardBars(store,provider,1261*h,1262*h);
+  assert.equal(next.length,1262);
+  assert.equal(next.at(-1).close,1263);
+  assert.deepEqual(minutes,[[1260*h,1261*h-1],[1261*h,1263*h-1]]);
+});
 test('paper take uses original rule and stays flat until a fresh cross',()=>{
   const s=book(-1,722,rule);
   advance(s,-1,{close:610,bias:-8},quote,next);

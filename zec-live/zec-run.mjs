@@ -14,7 +14,7 @@ if (!["--check","--execute"].includes(mode)) throw Error("Choose --check or --ex
 const keys = JSON.parse(execFileSync("python3",[join(root,"live-review/gate_credentials.py")],
   {encoding:"utf8",timeout:5000,stdio:["ignore","pipe","ignore"]}));
 const venue = new ZecDualGate("live",keys);
-const source = new DatabaseSync(join(root,"moni-trade/data/signals.sqlite"),{readOnly:true});
+const source = new DatabaseSync(join(dir,"signals.sqlite"),{readOnly:true});
 let ledger, feed;
 try {
   const reviewHooks = await import(join(root,"live-review/observe.mjs")).catch(() => null);

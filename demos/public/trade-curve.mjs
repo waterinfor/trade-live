@@ -52,12 +52,13 @@ export function tradeCurve(root, request, selectRows) {
     status.textContent = message;
   }
 
-  async function show(base, from, to, rows, scope, strategy, auto = false) {
+  async function show(base, from, to, rows, scope, strategy, auto = false, replay) {
     const fills = rows.filter(r => r.contract === base + '_USDT' && r.time >= from && r.time <= to &&
       Number(r.price) > 0 && Number(r.size)).sort((a,b) => a.time - b.time);
     // Only closed candles are plotted. Polling between closes need not recreate the SVG.
     const period = strategy === 'btc6h' ? 21600000 : base === 'BTC' ? 900000 : 3600000;
-    const key = JSON.stringify([base,scope,strategy,Math.ceil(from/period),Math.floor(to/period),
+    const backtests = replay?.events.filter(e=>e.time>=from && e.time<=to) ?? [];
+    const key = JSON.stringify([base,scope,strategy,replay?.points.at(-1)[0],Math.ceil(from/period),Math.floor(to/period),
       fills.map(f => [f.id,f.index,f.time,f.size,f.price])]);
     if (auto && key === previousKey) return;
     const saved = auto ? snapshot?.() : undefined;
@@ -65,20 +66,36 @@ export function tradeCurve(root, request, selectRows) {
     previousKey = key;
     controller = new AbortController();
     const {signal} = controller;
-    let points = [], interval = '', step = 900000, lines = [], buffer;
+    let points = [], interval = '', step = 900000, lines = [], buffer, hourlyUntil;
     try {
       const params = new URLSearchParams({view:'trades', base, from, to});
+      if(root.id==='paper-curve') params.set('scope','paper');
       if (strategy) params.set('strategy',strategy);
       const series = await request('/api/market?' + params, {signal});
       points = series.points.filter(([t]) => t >= from && t <= to);
-      ({step,lines = [],buffer} = series);
+      ({step,lines = [],buffer,hourlyUntil} = series);
       interval = step === 900000 ? '15 分钟' : step/3600000 + ' 小时';
     } catch {
       if (signal.aborted) return;
     }
     if (signal.aborted) return;
+    if (replay) {
+      const sample = replay.points.filter(([t])=>t>=from && t<=to);
+      if (sample.length) {
+        const first=sample[0][0],last=sample.at(-1)[0];
+        points=[...points.filter(([t])=>t<first),...sample,...points.filter(([t])=>t>last)];
+        if (hourlyUntil>=first) hourlyUntil=points.filter(([t])=>t<first && t<=hourlyUntil).at(-1)?.[0];
+        step=period;
+        interval=step===900000?'15 分钟':'1 小时';
+        lines=replay.lines;
+        buffer=replay.buffer;
+      }
+    }
     if (!points.length || points.at(-1)[0] < Math.floor(to/period)*period) previousKey = undefined;
-    const label = (points.length ? interval + '收盘价' : '暂无行情') + ' · ' + scope + ' ' + fills.length + ' 笔成交'
+    const label = (points.length ? interval + '收盘价' : '暂无行情') + ' · ' + scope + ' ' + fills.length + ' 笔'
+      + (backtests.length ? ' · 回测信号 '+backtests.length+' 次' : '')
+      + (hourlyUntil ? ' · '+stamp.format(hourlyUntil)+' 及以前为小时收盘价' : '')
+      + (points.length && points[0][0]>from+Math.max(step,3600000) ? ' · 行情仅从 '+stamp.format(points[0][0])+' 开始' : '')
       + (lines.length && points.some(p => p[2] == null) ? ' · 历史不足处不显示均线' : '');
     status.textContent = label;
     if (!points.length && !fills.length) return;
@@ -151,6 +168,8 @@ export function tradeCurve(root, request, selectRows) {
       for (const sign of [-1,1]) tracks.push({control,color:'#7891a7',dash:true,name:sign>0?'上轨':'下轨',
         read:p => p[2] == null ? null : p[2]*(1+sign*buffer)});
     }
+    const actual = replay && toggle('● 模拟成交','#60758c',true);
+    const simulated = replay && toggle('▲ 回测买 / ▼ 回测卖','#8051c2',true);
     const minus = button('−','缩小',()=>zoom(2));
     const plus = button('＋','放大',()=>zoom(.5));
     const resetView = () => view(from,full);
@@ -181,9 +200,11 @@ export function tradeCurve(root, request, selectRows) {
       plus.disabled = end-start <= minimum;
       plot.style.cursor = all.disabled ? 'auto' : 'grab';
       const visible = points.filter(([t]) => t>=start && t<=end);
-      const trades = [...groups.values()].filter(g => g.time>=start && g.time<=end);
+      const signals = simulated?.checked ? backtests.filter(e=>e.time>=start && e.time<=end) : [];
+      const trades = actual && !actual.checked ? [] : [...groups.values()].filter(g => g.time>=start && g.time<=end);
       const active = tracks.filter(t => !t.control || t.control.checked);
       const prices = visible.flatMap(p => active.map(t => t.read(p))).filter(Number.isFinite);
+      prices.push(...signals.map(e=>e.price));
       prices.push(...trades.map(g => g.value/g.amount));
       const summary = () => chart.querySelector('[aria-pressed="true"]')?.getAttribute('aria-label') ?? label;
       status.textContent = label;
@@ -191,7 +212,7 @@ export function tradeCurve(root, request, selectRows) {
         status.textContent = '当前范围暂无数据，可缩小或复位';
         return;
       }
-      const low = Math.min(...prices), high = Math.max(...prices);
+      const low = prices.reduce((a,b)=>Math.min(a,b)), high = prices.reduce((a,b)=>Math.max(a,b));
       const span = high-low || high*.01;
       const chart = svg(plot, 'svg', {width, height:270, role:'group', 'aria-label':base + ' / USDT ' + label});
       const x = t => 16 + (t - start) / (end - start) * (width - 108);
@@ -212,7 +233,8 @@ export function tradeCurve(root, request, selectRows) {
         for (const point of visible) {
           const value = track.read(point);
           if (!Number.isFinite(value)) continue;
-          d += (point[0]-prev === step ? 'L':'M')+x(point[0])+','+y(value);
+          const expected = point[0]<=hourlyUntil ? 3600000 : step;
+          d += (point[0]-prev === expected ? 'L':'M')+x(point[0])+','+y(value);
           prev = point[0];
         }
         if (d) svg(chart,'path',{d,fill:'none',stroke:track.color,'stroke-width':track.dash?1.2:1.8,
@@ -233,7 +255,7 @@ export function tradeCurve(root, request, selectRows) {
         const px = e.clientX - chart.getBoundingClientRect().left;
         const t = start + (px-16)/(width-108)*(end-start);
         const p = visible.reduce((a,b) => Math.abs(a[0]-t)<=Math.abs(b[0]-t) ? a : b);
-        if (Math.abs(p[0]-t)>step) return chart.onpointerleave();
+        if (Math.abs(p[0]-t)>(p[0]<=hourlyUntil ? 3600000 : step)) return chart.onpointerleave();
         guide.setAttribute('x1',x(p[0]));
         guide.setAttribute('x2',x(p[0]));
         guide.setAttribute('visibility','visible');
@@ -242,13 +264,32 @@ export function tradeCurve(root, request, selectRows) {
           return track.name+' '+(Number.isFinite(n) ? price.format(n) : '—');
         })].join(' · ');
       };
+      for (const e of signals) {
+        const buy=e.to>e.from, cx=x(e.time), cy=y(e.price), d=buy?1:-1;
+        const color=buy?'#087fa6':'#943dc2';
+        const action=(e.from ? (e.from>0?'平多 ':'平空 ')+Math.abs(e.from)+' 张' : '')+
+          (e.from && e.to?' / ':'')+(e.to ? (e.to>0?'开多 ':'开空 ')+Math.abs(e.to)+' 张' : '');
+        const description='回测 · '+stamp.format(e.time)+(buy?' 买入 · ':' 卖出 · ')+action+
+          ' @ '+price.format(e.price)+(e.pnl==null?'':' · 本回合净盈亏 '+e.pnl.toFixed(6)+' USDT');
+        const mark=svg(chart,'g',{role:'button',tabindex:0,'aria-label':description});
+        svg(mark,'path',{d:'M'+cx+','+(cy+3*d)+'l-6,'+(11*d)+'h12Z',fill:color,stroke:'white','stroke-width':1});
+        svg(mark,'title',{},description);
+        mark.onpointerenter=mark.onfocus=()=>{status.textContent=description;};
+        mark.onpointerleave=mark.onblur=()=>{status.textContent=summary();};
+        mark.onclick=()=>{
+          const span=Math.min(end-start,step*64);
+          view(e.time-span/2,span);
+          status.textContent=description;
+        };
+        mark.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();mark.onclick();}};
+      }
       for (const g of trades) {
         const avg = g.value / g.amount;
         const cx = x(g.time), cy = y(avg), dir = g.side === 'B' ? 1 : -1;
         let my = cy + dir*21;
         while (placed.some(p => Math.hypot(cx-p.x,my-p.y)<23) && my>35 && my<220) my += dir*24;
         placed.push({x:cx,y:my});
-        const description = stamp.format(g.time) + (dir>0 ? ' 买入 ' : ' 卖出 ') + price.format(g.amount) +
+        const description = (replay?'实际模拟 · ':'') + stamp.format(g.time) + (dir>0 ? ' 买入 ' : ' 卖出 ') + price.format(g.amount) +
           ' 张 · 均价 ' + price.format(avg) + ' USDT · ' + g.fills.length + ' 笔';
         const marker = svg(chart,'g',{tabindex:0,role:'button','aria-label':description,'aria-pressed':selected === g});
         const color = colors[g.side];

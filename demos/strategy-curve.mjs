@@ -1,17 +1,17 @@
 import { ema, loadCandles } from '../TickWire/dist/index.js';
-import { hourlyStrategies } from './zec1h-paper.mjs';
+import { btcStrategy, hourlyStrategies } from '../resident/signal.mjs';
 
 export async function strategyCurve(provider,store,base,from,to,strategy,load = loadCandles) {
   const btc = base === 'BTC';
   const step = btc ? (strategy === 'btc6h' ? 21600000 : 900000) : 3600000;
   const source = Math.min(step,3600000);
-  const config = btc ? {average:ema,entryPeriod:80,trendPeriod:100,buffer:0.0035}
+  const config = btc ? btcStrategy
     : Object.hasOwn(hourlyStrategies,base) ? hourlyStrategies[base] : null;
   const warmup = config ? Math.max(300,config.trendPeriod * (config.average === ema ? 8 : 1)) : 0;
   const first = Math.floor(from/step)*step;
   const last = Math.floor(to/step)*step;
   const options = {provider,store,instrument:base + '/USDT',timeframe:source === 900000 ? '15m' : '1h',
-    from:first-step, to:last-source};
+    from:first-step, to:last-1};
   let candles;
   try {
     candles = await load({...options,from:options.from-warmup*step});
@@ -36,7 +36,21 @@ export async function strategyCurve(provider,store,base,from,to,strategy,load = 
     }
     points.push(point);
   }
+  // Earlier BTC prices are context only. Never calculate 15m signals from hourly bars.
+  let hourlyUntil;
+  if (step===900000 && to-from>31*86400000 && (!points.length || points[0][0]>from+3600000)) {
+    const end = Math.floor(((points[0]?.[0] ?? (to+1))-1)/3600000)*3600000;
+    try {
+      const older=await load({...options,timeframe:'1h',from:Math.floor(from/3600000)*3600000-3600000,to:end-1});
+      const prefix=older.filter(c=>c.closed && c.time+3600000>=from && c.time+3600000<=end)
+        .map(c=>[c.time+3600000,c.close]);
+      if(prefix.length) {
+        hourlyUntil=prefix.at(-1)[0];
+        points.unshift(...prefix);
+      }
+    } catch (error) { if(!points.length) throw error; }
+  }
   const name = config?.average === ema ? 'EMA' : 'SMA';
-  return {step, points, lines:config ? [name+config.entryPeriod,name+config.trendPeriod] : [],
+  return {step, points, hourlyUntil, lines:config ? [name+config.entryPeriod,name+config.trendPeriod] : [],
     buffer:config?.buffer};
 }

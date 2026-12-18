@@ -25,8 +25,8 @@ export function readExecution(source) {
     groups.push(readBook(source, sixHour, runningStrategies.filter(s => s.id === 'btc6h')));
   }
   const rows = groups.flatMap(group => group.rows);
-  const orders = groups.flatMap(group => group.orders).sort((a,b) => b.time-a.time).slice(0,50);
-  const fills = groups.flatMap(group => group.fills).sort((a,b) => b.bar-a.bar).slice(0,50);
+  const orders = groups.flatMap(group => group.orders).sort((a,b) => b.time-a.time);
+  const fills = groups.flatMap(group => group.fills).sort((a,b) => b.bar-a.bar);
   const pnlTotals = Object.fromEntries(['realizedNet', 'unrealized', 'total'].map(field => [
     field, rows.every(({pnl}) => Number.isFinite(pnl[field])) ? rows.reduce((sum, row) => sum + row.pnl[field],0) : null,
   ]));
@@ -40,10 +40,10 @@ function readBook(source, directory, strategies) {
     try {
       ledger.exec('PRAGMA busy_timeout=3000; BEGIN');
       venue.exec('PRAGMA busy_timeout=3000; BEGIN');
-      const orders = venue.prepare('SELECT id,contract,size,px,fee,time,reduce_only FROM orders ORDER BY id DESC LIMIT 50').all();
+      const orders = venue.prepare('SELECT id,contract,size,px,fee,time,reduce_only FROM orders WHERE time>=unixepoch()-366*86400 ORDER BY id DESC').all();
       const fills = ledger.prepare(`SELECT f.*, i.strategy, i.bar, i.leg, i.exchange_id
         FROM fills f JOIN intents i ON i.client_id=f.client_id
-        ORDER BY i.bar DESC, f.rowid DESC LIMIT 50`).all();
+        WHERE i.bar>=(unixepoch()-367*86400)*1000 ORDER BY i.bar DESC, f.rowid DESC`).all();
       const rows = strategies.map(({base, id, timeframe, parameters, multiplier}) => {
         const decision = source.prepare(`SELECT bar_time, close, position_${base.toLowerCase()} AS quantity, cash_usdt, equity_usdt
           FROM ${id}_decisions ORDER BY bar_time DESC LIMIT 1`).get();

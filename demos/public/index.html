@@ -538,7 +538,7 @@
     #live-body tr[hidden] { display: none; }
     .dashboard-table table { min-width: 620px; }
     .dashboard-table :is(th,td) { white-space: nowrap; }
-    #execution-rows tfoot :is(th,td) {
+    :is(#execution-rows,#live-positions,#replay-results) tfoot :is(th,td) {
       border-block-start: 2px solid var(--border);
       background: var(--surface-alt);
       font-weight: 650;
@@ -554,6 +554,10 @@
     .account-balance-values dt { color: var(--muted); font-size: .8rem; }
     .account-balance-values dd { margin: .2rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     #account-balance-status:empty { display: none; }
+    #account-balance-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .8rem; }
+    #balance-asof { color:var(--muted); font-weight:400; font-size:.8rem; font-variant-numeric:tabular-nums; }
+    #paper-curve header label { display:inline-flex; align-items:center; gap:.35rem; }
+    #paper-curve header { gap:.55rem .8rem; }
     #trade-credentials > details { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); padding-top: .55rem; }
     #trade-credentials > details summary { font-weight: 650; margin-bottom: 0; }
     #trade-credentials > details[open] summary { margin-bottom: .7rem; }
@@ -1055,7 +1059,7 @@
                     </details>
                   </div>
                   <section id="account-balance" aria-labelledby="account-balance-title">
-                    <h2 id="account-balance-title">USDT 永续余额</h2>
+                    <h2 id="account-balance-title">USDT 永续余额 <time id="balance-asof" hidden></time></h2>
                     <dl class="account-balance-values">
                       <div><dt>账户总额</dt><dd data-balance="total">—</dd></div>
                       <div><dt>可用余额</dt><dd data-balance="available">—</dd></div>
@@ -1093,8 +1097,22 @@
                         <p>用最近 40 天历史选参，每 10 天更新。持仓沿用开仓参数。止盈后等待新的突破，原策略反向退出优先。报价约每分钟同步一次。</p>
                       </details>
                     </section>
+                    <section class="dashboard-block">
+                      <h3>180 天历史回测 · 模拟盘策略</h3>
+                      <p id="replay-note" class="note-line">正在加载回测…</p>
+                      <div id="replay-results" class="dashboard-table"></div>
+                    </section>
                     <div id="paper-curve" class="trade-curve">
-                      <header><strong>模拟成交与价格</strong><label>合约 <select id="paper-symbol"></select></label></header>
+                      <header><strong>模拟成交与价格</strong>
+                        <label>合约 <select id="paper-symbol"></select></label>
+                        <label>区间 <select id="paper-days">
+                          <option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option>
+                          <option value="180" selected>180 天</option><option value="365">365 天</option>
+                        </select></label>
+                        <label>截至 <input type="date" id="paper-until" aria-label="模拟行情截止日期"></label>
+                        <button type="button" class="btn" id="paper-latest">回到最新</button>
+                      </header>
+                      <p id="paper-coverage" class="note-line"></p>
                     </div>
                     <h3>最近模拟成交</h3><div id="execution-fills" class="dashboard-table"></div>
                   </section>
@@ -1143,6 +1161,10 @@
                     </div>
                     <div id="live-view" role="tabpanel" aria-labelledby="live-held-tab">
                     <p id="live-history-note" hidden>含已平仓合约 · 默认最近 7 天，可按日期查询，单次最长 31 天。</p>
+                    <label id="live-pnl-filter">平仓统计 <select id="live-pnl-scope">
+                      <option value="strategy">当前策略订单</option><option value="all">全部账户订单（含旧仓）</option>
+                    </select></label>
+                    <p class="note-line" id="live-pnl-note" hidden></p>
                     <div id="live-positions" class="dashboard-table"></div>
                     <div class="strategy-tablist" id="contract-tabs" role="tablist" aria-label="持仓合约"></div>
                     <section id="contract-panel" role="tabpanel" hidden>

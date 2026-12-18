@@ -377,7 +377,7 @@ async function handleMarket(url) {
     const to = Number(url.searchParams.get('to'));
     if (!base || !usdtSymbol.test(base + '/USDT') || !Number.isSafeInteger(from) ||
         !Number.isSafeInteger(to) || from <= 0 || to <= from || to > Date.now() + 60000 ||
-        to - from > 31 * 86400000) throw Error('无效的成交曲线区间');
+        to - from > (url.searchParams.get('scope')==='paper' ? 365 : 31) * 86400000) throw Error('无效的成交曲线区间');
     return strategyCurve(gateioFutures,store,base,from,to,url.searchParams.get('strategy'));
   }
   const providerId = url.searchParams.get('provider') || 'gateio-futures';
@@ -614,6 +614,12 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/execution/zec-forward') {
       return sendJson(res,200,await readZecReport());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/execution/paper180') {
+      const body = await readFile(new URL('./paper180.json.gz', import.meta.url));
+      res.writeHead(200, {'content-type':'application/json', 'content-encoding':'gzip', 'cache-control':'no-cache'});
+      res.end(body);
+      return;
     }
     if (req.method === 'GET' && url.pathname === '/api/execution/summary') {
       return sendJson(res, 200, readExecution(store.db));

@@ -196,19 +196,50 @@ export function setupDashboard() {
   }
   const paperCurve = tradeCurve($('paper-curve'), request, highlightTrades.bind(null, $('gate-paper-panel')));
   const liveCurve = tradeCurve($('live-curve'), request, highlightTrades.bind(null, $('gate-live-panel')));
-  let paperData;
+  let paperData, replay, replayLoading;
+  async function loadReplay() {
+    if (replay || replayLoading) return;
+    replayLoading = true;
+    try {
+      replay = await read('/api/execution/paper180');
+      $('replay-note').textContent = time(replay.start)+' 至 '+time(replay.end)+
+        ' · 固定区间，空仓起算 · BTC 10 张，其余按开仓时 0.001 BTC 等值向下取整 · 收盘价撮合，单边滑点 0.03%、手续费 0.075%，不计资金费 · 单位 USDT';
+      const rows = Object.entries(replay.assets).map(([symbol,{stats:s,lines}]) =>
+        [symbol+' / '+(symbol==='BTC'?'15m':'1h'),lines.join(' / '),s.rounds,s.rounds-s.wins,
+          (100*s.wins/s.rounds).toFixed(1)+'%',fixed6(s.fees),fixed6(s.dd),fixed6(s.net)]);
+      const sum = key => Object.values(replay.assets).reduce((n,a)=>n+a.stats[key],0);
+      table($('replay-results'),['合约 / 周期','均线','已平回合','未盈利回合','胜率','手续费','最大回撤','净盈亏（含浮盈亏）'],
+        rows,undefined,['合计','',sum('rounds'),sum('rounds')-sum('wins'),'—',fixed6(sum('fees')),'—',fixed6(sum('net'))]);
+      if (paperData) showPaperCurve(selectedEnd());
+    } catch {
+      $('replay-note').textContent = '历史回测读取失败，暂时只显示实际模拟成交';
+    } finally { replayLoading=false; }
+  }
   let paperEnd;
+  const paperSpan = () => Number($('paper-days').value)*86400000;
+  const localDay = ms => new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,10);
+  function selectedEnd() {
+    const value = $('paper-until').value;
+    return value ? Math.min(paperData.observedAt,Date.parse(value+'T23:59:59.999')) : paperData.observedAt;
+  }
   function showPaperCurve(to = paperData?.observedAt, auto = false) {
     if (!paperData) return;
     paperEnd = to;
     const six = $('paper-symbol').value === 'btc6h';
+    const base = six ? 'BTC' : $('paper-symbol').value;
+    const from = to - paperSpan();
     const orders = paperData.orders.map((row,index) => ({...row, index, time:row.time * 1000, price:row.px}))
       .filter(row => (row.strategy === 'btc6h') === six);
-    paperCurve.show(six ? 'BTC' : $('paper-symbol').value, to - 604800000, to, orders,
-      to === paperData.observedAt ? '近 7 天 · 最近账本' : '历史 7 天 · 最近账本',six ? 'btc6h' : undefined,auto);
+    const first = orders.filter(r=>r.contract===base+'_USDT').at(-1);
+    $('paper-coverage').textContent = localDay(from)+' 至 '+localDay(to)+' · '+
+      (first ? '近一年最早模拟成交 '+localDay(first.time) : '该合约近一年暂无模拟成交')+ (!six && replay && from<replay.end && to>replay.start ?
+        ' · 圆形为实际模拟成交，三角为回测，点击三角放大查看' : ' · 当前仅显示实际模拟成交');
+    paperCurve.show(base,from,to,orders,$('paper-days').value+' 天 · 模拟成交',six ? 'btc6h' : undefined,auto,six ? undefined : replay?.assets[base]);
   }
   for (const base of bases) $('paper-symbol').append(option(base, base + '/USDT'));
-  $('paper-symbol').onchange = () => showPaperCurve();
+  const updatePaperCurve = () => { if (paperData) showPaperCurve(selectedEnd()); };
+  for(const id of ['paper-symbol','paper-days','paper-until']) $(id).onchange = updatePaperCurve;
+  $('paper-latest').onclick = () => { $('paper-until').value=''; updatePaperCurve(); };
   let paperRequest = 0;
   let syncingZec = false;
   async function refreshZec() {
@@ -243,14 +274,15 @@ export function setupDashboard() {
     try {
       const data = await read('/api/execution/summary');
       if (token !== paperRequest) return;
-      const historical = auto && paperData && paperEnd !== paperData.observedAt;
+      $('paper-until').max = localDay(data.observedAt);
       const unchanged = auto && paperData && JSON.stringify([data.orders,data.fills]) === JSON.stringify([paperData.orders,paperData.fills]);
       paperData = data;
+      void loadReplay();
       if (data.rows.some(r => r.id === 'btc6h') && !$('paper-symbol').querySelector('[value="btc6h"]')) {
         $('paper-symbol').options[0].text = 'BTC/USDT · 15m';
         $('paper-symbol').append(option('btc6h','BTC/USDT · 6h'));
       }
-      showPaperCurve(historical ? paperEnd : data.observedAt,auto);
+      showPaperCurve(selectedEnd(),auto);
       $('execution-status').textContent = '读取时间 ' + time(data.observedAt) +
         ' · 仓位单位为张，盈亏单位为 USDT · 已实现扣双边手续费，未实现按最新策略收盘价估算';
       table($('execution-rows'), ['合约', '周期', '参数', '目标', '账本', '模拟交易所', '策略盘权益（USDT）',
@@ -280,9 +312,11 @@ export function setupDashboard() {
         const row = data.orders[index];
         const base = row.strategy === 'btc6h' ? 'btc6h' : row.contract.split('_')[0];
         const at = row.time * 1000;
-        if (base !== $('paper-symbol').value || at < paperEnd - 604800000 || at > paperEnd) {
+        if (base !== $('paper-symbol').value || at < paperEnd - paperSpan() || at > paperEnd) {
           $('paper-symbol').value = base;
-          showPaperCurve(at < data.observedAt - 604800000 ? at + 302400000 : data.observedAt);
+          if (at < paperEnd-paperSpan() || at>paperEnd)
+            $('paper-until').value = at < paperData.observedAt-paperSpan() ? localDay(at+paperSpan()/2) : '';
+          updatePaperCurve();
         }
         paperCurve.locate(index);
       });
@@ -291,6 +325,7 @@ export function setupDashboard() {
       $('execution-status').textContent = '暂时无法读取独立执行账本';
       if (auto && paperData) return;
       paperData = null;
+      $('paper-coverage').textContent='';
       paperCurve.reset('暂时无法读取模拟成交');
       $('execution-rows').replaceChildren();
       $('execution-fills').replaceChildren();
@@ -319,6 +354,7 @@ export function setupDashboard() {
   let historyView = false;
   let historyBase = 'BTC';
   let lastPositions;
+  $('live-pnl-scope').onchange=()=>showPositions(lastPositions,symbolSelect.value);
   for (const [index, tab] of viewTabs.entries()) {
     tab.onclick = () => {
       if (tab.getAttribute('aria-selected') === 'true') return;
@@ -365,7 +401,13 @@ export function setupDashboard() {
 
   function showPositions(response, preferred) {
     lastPositions = response;
-    const positions = (response?.data ?? []).filter(p => Number(p.size) && p.contract.endsWith('_USDT'));
+    $('live-pnl-filter').hidden=historyView;
+    const strategyOnly=$('live-pnl-scope').value==='strategy';
+    const positions = (response?.data ?? []).filter(p => p.contract.endsWith('_USDT')).map(p=>{
+      const floating = p.pnl != null && p.pnl!=='' && Number.isFinite(Number(p.pnl)) ? Number(p.pnl) : null;
+      const realized=strategyOnly?p.strategyRealized:p.realized;
+      return {...p,realized,floating,total:Number.isFinite(realized)&&floating!==null ? realized+floating : null};
+    });
     const held = [...new Set(positions.map(p => p.contract.slice(0, -5)))];
     for (const base of held) historyBases.add(base);
     const choices = historyView ? [...historyBases] : held;
@@ -375,9 +417,17 @@ export function setupDashboard() {
     symbolSelect.disabled = !choices.length;
     contractPanel.hidden = !choices.length;
     contractTabs.replaceChildren();
-    table(positionsTable, ['合约', '带方向张数', '开仓均价', '未实现盈亏', '持仓模式'],
-      positions.map(row => [row.contract, num(row.size), num(row.entry), num(row.pnl), row.mode]),
-      response?.error ?? '暂无实盘持仓');
+    const sum = key=>positions.every(p=>Number.isFinite(p[key])) ?
+      fixed6(positions.reduce((n,p)=>n+p[key],0)) : '—';
+    const note = $('live-pnl-note');
+    note.hidden = historyView || !response?.ok;
+    note.textContent = 'USDT · 自 2026/12/01（UTC+8）累计 · '+(strategyOnly?'已实现仅计匹配策略订单号的平仓':'已实现含全部平仓')+
+      '（含手续费、资金费） · 未实现为账户当前持仓浮盈亏 · 不随历史日期筛选变化'
+      + (response?.closedUnavailable ? ' · 平仓记录暂不可用，累计和总盈亏缺失' : '');
+    table(positionsTable, ['合约', '带方向张数', '开仓均价', '持仓模式', '累计已实现盈亏', '未实现盈亏', '总盈亏'],
+      positions.map(row => [row.contract, num(row.size), num(row.entry), row.mode, fixed6(row.realized),
+        fixed6(row.floating),fixed6(row.total)]),
+      response?.error ?? '暂无实盘记录',['合计','','','',sum('realized'),sum('floating'),sum('total')]);
     for (const [index, base] of choices.entries()) {
       const tab = document.createElement('button');
       tab.type = 'button';
@@ -447,6 +497,11 @@ export function setupDashboard() {
     };
   }
   function showAccountBalance(data, status = '') {
+    const asof = $('balance-asof');
+    asof.hidden = !Number.isFinite(data?.observedAt);
+    asof.textContent = asof.hidden ? '' : '读取于 '+time(data.observedAt);
+    if(asof.hidden) asof.removeAttribute('datetime');
+    else asof.dateTime = new Date(data.observedAt).toISOString();
     for (const field of balanceSummary.querySelectorAll('[data-balance]')) {
       field.textContent = num(data?.[field.dataset.balance]);
     }

@@ -6,9 +6,23 @@ import { strategyCurve } from './strategy-curve.mjs';
 const hour = 3600000;
 const from = 6000*hour;
 const value = t => 700 + Math.sin(t/hour);
+test('180 day BTC view prepends hourly context without seeding 15m EMAs',async()=>{
+  const to=from+180*24*hour,cut=to-100*24*hour;
+  const result=await strategyCurve(null,null,'BTC',from,to,null,async options=>{
+    const rows=await load(options);
+    return options.timeframe==='15m' ? rows.filter(r=>r.time>=cut) : rows;
+  });
+  assert.equal(result.hourlyUntil,cut);
+  assert.equal(result.points[0][0],from);
+  assert.equal(result.points.at(-1)[0],to);
+  assert.ok(result.points.filter(r=>r[0]<=cut).every(r=>r.length===2));
+  assert.ok(result.points.at(-1).length===4);
+  assert.ok(result.points.every(([t],i,a)=>!i||t-a[i-1][0]===(t<=cut?hour:hour/4)));
+});
 async function load({from,to,timeframe}) {
   const step = timeframe === '15m' ? hour/4 : hour;
-  return Array.from({length:1+(to-from)/step},(_,i) => {
+  assert.equal((to+1)%step,0);
+  return Array.from({length:(to+1-from)/step},(_,i) => {
     const time = from + i*step;
     return {time,close:value(time+step),closed:true};
   });

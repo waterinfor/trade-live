@@ -197,7 +197,7 @@ export function dualMaSide(closes,quantity,warm,{average,entryPeriod,trendPeriod
 
 // No database mutations until the signal, quote and final clock check all succeed.
 export async function prepareSignal(id,store,provider,clock=Date.now,{paper=false,live}={}) {
-  if ((paper && id==='btc8h') || !Object.hasOwn(paper ? strategies : liveSpecs,id)) throw Error('Unsupported strategy');
+  if (!Object.hasOwn(paper ? strategies : liveSpecs,id)) throw Error('Unsupported strategy');
   const [base,timeframe,step,warm]=strategies[id];
   const sourceStep=timeframe==='1h' ? hour : step;
   const last=store.db.prepare('SELECT * FROM '+id+'_decisions ORDER BY bar_time DESC LIMIT 1');
@@ -219,7 +219,7 @@ export async function prepareSignal(id,store,provider,clock=Date.now,{paper=fals
   if (bootstrap) {
     // Recheck the old checkpoint without changing its decision, fills or cash.
     if (previous) { begin-=step; from-=step; }
-    const interval=warm*step>800*hour ? '30m' : '5m';
+    const interval=id==='btc8h' ? '4h' : warm*step>800*hour ? '30m' : '5m';
     history=await verifiedBars(provider,id,from,begin-sourceStep,interval);
   }
   validate(history,from,sourceStep,warm*step/sourceStep,false,advisoryTurnover(id));

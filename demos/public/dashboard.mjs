@@ -226,15 +226,16 @@ export function setupDashboard() {
     if (!paperData) return;
     paperEnd = to;
     const six = $('paper-symbol').value === 'btc6h';
-    const base = six ? 'BTC' : $('paper-symbol').value;
+    const eight = $('paper-symbol').value === 'btc8h';
+    const base = six || eight ? 'BTC' : $('paper-symbol').value;
     const from = to - paperSpan();
     const orders = paperData.orders.map((row,index) => ({...row, index, time:row.time * 1000, price:row.px}))
-      .filter(row => (row.strategy === 'btc6h') === six);
+      .filter(row => (row.strategy === 'btc6h') === six && (row.strategy === 'btc8h') === eight);
     const first = orders.filter(r=>r.contract===base+'_USDT').at(-1);
     $('paper-coverage').textContent = localDay(from)+' 至 '+localDay(to)+' · '+
-      (first ? '近一年最早模拟成交 '+localDay(first.time) : '该合约近一年暂无模拟成交')+ (!six && replay && from<replay.end && to>replay.start ?
+      (first ? '近一年最早模拟成交 '+localDay(first.time) : '该合约近一年暂无模拟成交')+ (!six && !eight && replay && from<replay.end && to>replay.start ?
         ' · 圆形为实际模拟成交，三角为回测，点击三角放大查看' : ' · 当前仅显示实际模拟成交');
-    paperCurve.show(base,from,to,orders,$('paper-days').value+' 天 · 模拟成交',six ? 'btc6h' : undefined,auto,six ? undefined : replay?.assets[base]);
+    paperCurve.show(base,from,to,orders,$('paper-days').value+' 天 · 模拟成交',eight ? 'btc8h' : six ? 'btc6h' : undefined,auto,six || eight ? undefined : replay?.assets[base]);
   }
   for (const base of bases) $('paper-symbol').append(option(base, base + '/USDT'));
   const updatePaperCurve = () => { if (paperData) showPaperCurve(selectedEnd()); };
@@ -282,6 +283,13 @@ export function setupDashboard() {
         $('paper-symbol').options[0].text = 'BTC/USDT · 15m';
         $('paper-symbol').append(option('btc6h','BTC/USDT · 6h'));
       }
+      if (data.rows.some(r => r.id === 'btc8h') && !$('paper-symbol').querySelector('[value="btc8h"]')) {
+        const select = $('paper-symbol');
+        const wasBtc = select.value === 'BTC';
+        select.querySelector('[value="BTC"]').textContent = 'BTC/USDT · 15m 历史';
+        select.prepend(option('btc8h','BTC/USDT · 8h'));
+        if (wasBtc) select.value = 'btc8h';
+      }
       showPaperCurve(selectedEnd(),auto);
       $('execution-status').textContent = '读取时间 ' + time(data.observedAt) +
         ' · 仓位单位为张，盈亏单位为 USDT · 已实现扣双边手续费，未实现按最新策略收盘价估算';
@@ -301,7 +309,7 @@ export function setupDashboard() {
           const closes = row.reduce_only ? (row.size > 0 ? '平空 ' : '平多 ') + quantity : '—';
           const realized = row.realized;
           const strategy = data.rows.find(s => s.id === (row.strategy ?? fill?.strategy));
-          const label = strategy ? strategy.timeframe + ' · ' + strategy.parameters : '待核实';
+          const label = fill?.strategy === 'btc15' && !strategy ? '15m · EMA 80/100 · 0.35%' : strategy ? strategy.timeframe + ' · ' + strategy.parameters : '待核实';
           return [time(row.time * 1000), '#' + row.id, row.contract, label, num(row.size), opens, closes,
             realized ? realized.matches.map(match => '#' + match.orderId).join('、') : '—',
             fixed6(row.reduce_only ? realized?.entryPrice : row.px), fixed6(row.reduce_only ? row.px : null), fixed6(row.fee),
@@ -310,7 +318,7 @@ export function setupDashboard() {
         }));
       linkFills($('execution-fills'), index => {
         const row = data.orders[index];
-        const base = row.strategy === 'btc6h' ? 'btc6h' : row.contract.split('_')[0];
+        const base = ['btc6h','btc8h'].includes(row.strategy) ? row.strategy : row.contract.split('_')[0];
         const at = row.time * 1000;
         if (base !== $('paper-symbol').value || at < paperEnd - paperSpan() || at > paperEnd) {
           $('paper-symbol').value = base;

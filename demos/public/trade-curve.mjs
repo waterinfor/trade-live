@@ -56,7 +56,7 @@ export function tradeCurve(root, request, selectRows) {
     const fills = rows.filter(r => r.contract === base + '_USDT' && r.time >= from && r.time <= to &&
       Number(r.price) > 0 && Number(r.size)).sort((a,b) => a.time - b.time);
     // Only closed candles are plotted. Polling between closes need not recreate the SVG.
-    const period = strategy === 'btc6h' ? 21600000 : base === 'BTC' ? 900000 : 3600000;
+    const period = strategy === 'btc8h' ? 28800000 : strategy === 'btc6h' ? 21600000 : base === 'BTC' ? 900000 : 3600000;
     const backtests = replay?.events.filter(e=>e.time>=from && e.time<=to) ?? [];
     const key = JSON.stringify([base,scope,strategy,replay?.points.at(-1)[0],Math.ceil(from/period),Math.floor(to/period),
       fills.map(f => [f.id,f.index,f.time,f.size,f.price])]);

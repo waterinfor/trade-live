@@ -3,14 +3,14 @@ import { btcStrategy, hourlyStrategies } from '../resident/signal.mjs';
 
 export async function strategyCurve(provider,store,base,from,to,strategy,load = loadCandles) {
   const btc = base === 'BTC';
-  const step = btc ? (strategy === 'btc6h' ? 21600000 : 900000) : 3600000;
-  const source = Math.min(step,3600000);
+  const step = btc ? (strategy === 'btc8h' ? 28800000 : strategy === 'btc6h' ? 21600000 : 900000) : 3600000;
+  const source = step===28800000 ? step : Math.min(step,3600000);
   const config = btc ? btcStrategy
     : Object.hasOwn(hourlyStrategies,base) ? hourlyStrategies[base] : null;
   const warmup = config ? Math.max(300,config.trendPeriod * (config.average === ema ? 8 : 1)) : 0;
   const first = Math.floor(from/step)*step;
   const last = Math.floor(to/step)*step;
-  const options = {provider,store,instrument:base + '/USDT',timeframe:source === 900000 ? '15m' : '1h',
+  const options = {provider,store,instrument:base + '/USDT',timeframe:source === 28800000 ? '8h' : source === 900000 ? '15m' : '1h',
     from:first-step, to:last-1};
   let candles;
   try {

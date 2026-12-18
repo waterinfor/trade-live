@@ -5,6 +5,7 @@ const sources = {
     column: "position_btc",
     symbol: "BTC/USDT:USDT",
   },
+  btc8h: {table: "btc8h_decisions", column: "position_btc", symbol: "BTC/USDT:USDT"},
   btc15: {
     table: "btc15_decisions",
     column: "position_btc",

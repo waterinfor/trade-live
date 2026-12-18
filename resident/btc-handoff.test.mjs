@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {SQLiteStore} from '../TickWire/dist/series/sqlite.js';
 import {arm,activate,exitTarget,plan,step8 as step} from './btc-handoff.mjs';
-import {tickLive,verifiedBars} from './signal.mjs';
+import {prepareSignal,tickLive,verifiedBars} from './signal.mjs';
 
 function fixture(){
  const store=new SQLiteStore(':memory:'),db=store.db;
@@ -48,6 +48,20 @@ test('one-way BTC handoff never opens the old reverse leg, including restart and
  assert.deepEqual(calls.slice(-2),[['8h',1],['1m',480]]);
  assert.equal(db.prepare('SELECT count(*) n FROM btc15_decisions').get().n,3);
  await assert.rejects(activate(store,provider,abort.signal,async()=>true,now));
+});
+test('8h paper carries existing contracts and decides only on the next close',async t=>{
+ const {db,store,provider,end,calls}=fixture();t.after(()=>db.close());
+ db.exec('CREATE TABLE btc8h_decisions(bar_time INTEGER PRIMARY KEY,position_btc REAL,close REAL)');
+ const tick=now=>prepareSignal('btc8h',store,provider,()=>now,{paper:true});
+ const seed=await tick(end+step);
+ seed.commit(()=>db.prepare('INSERT INTO btc8h_decisions VALUES(?,?,?)').run(seed.end,-.001,seed.close));
+ assert.equal(await tick(end+step*2-1),undefined);
+ calls.length=0;
+ const next=await tick(end+step*2);
+ assert.equal(next.held,-.001);
+ assert.equal(next.side,1);
+ assert.equal(next.missed,0);
+ assert.deepEqual(calls,[['8h',1],['1m',480]]);
 });
 test('8h catch-up chunks stay aligned to complete bars',async t=>{
  const {db,provider,end,calls}=fixture();t.after(()=>db.close());
